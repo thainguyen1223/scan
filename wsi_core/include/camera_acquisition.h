@@ -1,0 +1,124 @@
+#pragma once
+
+#include <opencv2/opencv.hpp>
+#include <string>
+#include <vector>
+#include <functional>
+#include <memory>
+
+namespace wsi {
+
+// Camera device information
+struct CameraDevice {
+    int index;
+    std::string name;
+    std::string path;      // Device path (Windows: \\?\usb#vid_...)
+    std::string driver;    // Backend driver name
+};
+
+// Camera resolution/format
+struct CameraFormat {
+    int width;
+    int height;
+    double fps;
+    std::string fourcc;    // e.g., "MJPG", "YUY2", "RGB3"
+};
+
+// Camera properties for exposure/white balance control
+struct CameraProperties {
+    // Exposure control
+    bool autoExposure = true;
+    double exposure = -6.0;        // Log2 scale (e.g., -6 = 1/64s)
+    double exposureMin = -13.0;
+    double exposureMax = 0.0;
+
+    // White balance control
+    bool autoWhiteBalance = true;
+    double whiteBalance = 5500.0;  // Color temperature in Kelvin
+    double whiteBalanceMin = 2800.0;
+    double whiteBalanceMax = 6500.0;
+
+    // Gain control
+    bool autoGain = true;
+    double gain = 0.0;
+    double gainMin = 0.0;
+    double gainMax = 255.0;
+
+    // Focus control (if supported)
+    bool autoFocus = true;
+    double focus = 0.0;
+    double focusMin = 0.0;
+    double focusMax = 255.0;
+
+    // Brightness/contrast
+    double brightness = 128.0;
+    double contrast = 128.0;
+    double saturation = 128.0;
+};
+
+// Frame callback type
+using FrameCallback = std::function<void(const cv::Mat& frame, int64_t timestamp)>;
+
+// Camera acquisition class with Media Foundation support
+class CameraAcquisition {
+public:
+    CameraAcquisition();
+    ~CameraAcquisition();
+
+    // Enumerate available camera devices
+    static std::vector<CameraDevice> enumerateDevices();
+
+    // Get available formats for a device
+    static std::vector<CameraFormat> getAvailableFormats(int deviceIndex);
+
+    // Open camera by index with optional format
+    bool open(int deviceIndex = 0);
+    bool open(int deviceIndex, const CameraFormat& format);
+    bool open(const std::string& devicePath);
+
+    // Check if camera is open
+    bool isOpen() const;
+
+    // Close the camera
+    void close();
+
+    // Grab the next frame (blocking)
+    bool grabFrame(cv::Mat& frame);
+
+    // Grab frame with timestamp
+    bool grabFrame(cv::Mat& frame, int64_t& timestamp);
+
+    // Start continuous capture with callback
+    bool startCapture(FrameCallback callback);
+    void stopCapture();
+    bool isCapturing() const;
+
+    // Get/Set camera properties
+    CameraProperties getProperties() const;
+    bool setProperties(const CameraProperties& props);
+
+    // Individual property setters
+    bool setExposure(double value, bool autoMode = false);
+    bool setWhiteBalance(double kelvin, bool autoMode = false);
+    bool setGain(double value, bool autoMode = false);
+    bool setFocus(double value, bool autoMode = false);
+
+    // Get current format
+    CameraFormat getCurrentFormat() const;
+
+    // Set format (may require reopen)
+    bool setFormat(const CameraFormat& format);
+
+    // Get frame rate statistics
+    double getActualFps() const;
+    int getDroppedFrames() const;
+
+    // Retrieve the most recent frame (used for preview)
+    cv::Mat getCurrentFrame();
+
+private:
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace wsi

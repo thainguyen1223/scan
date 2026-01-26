@@ -1,0 +1,46 @@
+cmake_minimum_required(VERSION 3.16)
+project(PathoCam VERSION 1.0.0 LANGUAGES CXX)
+# Disable Vulkan detection (not needed)
+set(Vulkan_FOUND OFF CACHE BOOL "Disable Vulkan" FORCE)
+set(Vulkan_INCLUDE_DIR "" CACHE PATH "Vulkan include dir" FORCE)
+set(Vulkan_LIBRARY "" CACHE FILEPATH "Vulkan library" FORCE)
+
+set(CMAKE_CXX_STANDARD 17)
+set(OpenCV_DIR "$ENV{OPENCV_PATH}\\x64\\vc16")
+# Disable CUDA in OpenCV if present
+set(OpenCV_CUDA OFF CACHE BOOL "Disable OpenCV CUDA" FORCE)
+
+# Build options
+option(BUILD_GUI "Build Qt6 GUI application" ON)
+option(BUILD_SERVER "Build IIIF tile server" ON)
+option(BUILD_TESTS "Build test harness" ON)
+
+# Add wsi_core library (always built)
+add_subdirectory(wsi_core)
+
+# Add GUI application
+if(BUILD_GUI)
+    add_subdirectory(wsi_gui)
+endif()
+
+# Add IIIF server
+if(BUILD_SERVER)
+    add_subdirectory(wsi_server)
+endif()
+
+# Add tests
+if(BUILD_TESTS)
+    enable_testing()
+    add_executable(test_harness wsi_core/test/test_harness.cpp)
+    target_link_libraries(test_harness PRIVATE wsi_core)
+    add_test(NAME WSICoreTests COMMAND test_harness)
+endif()
+
+# Print configuration summary
+message(STATUS "")
+message(STATUS "=== PathoCam Build Configuration ===")
+message(STATUS "  GUI Application: ${BUILD_GUI}")
+message(STATUS "  IIIF Server:     ${BUILD_SERVER}")
+message(STATUS "  Tests:           ${BUILD_TESTS}")
+message(STATUS "====================================")
+message(STATUS "")

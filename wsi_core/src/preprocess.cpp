@@ -1,0 +1,383 @@
+#include "preprocess.h"
+#include <fstream>
+#include <cmath>
+
+namespace wsi {
+
+// ==================== Flat-field Correction ====================
+
+cv::Mat applyFlatField(const cv::Mat& input, const cv::Mat& gainMap) {
+    if (gainMap.empty()) {
+        return input.clone();
+    }
+
+    // Resize gain map if needed
+    cv::Mat resizedGain = gainMap;
+    if (gainMap.size() != input.size()) {
+        cv::resize(gainMap, resizedGain, input.size(), 0, 0, cv::INTER_LINEAR);
+    }
+
+    // Convert input to float for multiplication
+    cv::Mat inputFloat;
+    input.convertTo(inputFloat, CV_32F);
+
+    cv::Mat corrected;
+    cv::multiply(inputFloat, resizedGain, corrected);
+
+    // Clip and convert back to original type
+    cv::Mat result;
+    corrected.convertTo(result, input.type());
+    return result;
+}
+
+cv::Mat computeGainMap(const cv::Mat& flatFieldImage) {
+    if (flatFieldImage.empty()) {
+        return cv::Mat();
+    }
+
+    // Convert to grayscale if needed
+    cv::Mat gray;
+    if (flatFieldImage.channels() > 1) {
+        cv::cvtColor(flatFieldImage, gray, cv::COLOR_BGR2GRAY);
+    } else {
+        gray = flatFieldImage;
+    }
+
+    // Convert to float
+    cv::Mat floatImage;
+    gray.convertTo(floatImage, CV_32F);
+
+    // Apply Gaussian blur to reduce noise
+    cv::Mat blurred;
+    cv::GaussianBlur(floatImage, blurred, cv::Size(31, 31), 0);
+
+    // Calculate mean intensity
+    double meanIntensity = cv::mean(blurred)[0];
+
+    if (meanIntensity < 1.0) {
+        meanIntensity = 1.0;  // Prevent division by zero
+    }
+
+    // Compute gain map: gain = meanIntensity / pixelValue
+    cv::Mat gainMap;
+    cv::divide(meanIntensity, blurred, gainMap);
+
+    // Clamp extreme values
+    cv::threshold(gainMap, gainMap, 2.0, 2.0, cv::THRESH_TRUNC);
+    cv::threshold(gainMap, gainMap, 0.5, 0.5, cv::THRESH_TOZERO);
+
+    return gainMap;
+}
+
+cv::Mat computeGainMapFromFrames(const std::vector<cv::Mat>& flatFieldFrames) {
+    if (flatFieldFrames.empty()) {
+        return cv::Mat();
+    }
+
+    if (flatFieldFrames.size() == 1) {
+        return computeGainMap(flatFieldFrames[0]);
+    }
+
+    // Average all frames
+    cv::Mat sum;
+    flatFieldFrames[0].convertTo(sum, CV_32F);
+
+    for (size_t i = 1; i < flatFieldFrames.size(); ++i) {
+        cv::Mat temp;
+        flatFieldFrames[i].convertTo(temp, CV_32F);
+        sum += temp;
+    }
+
+    sum /= static_cast<float>(flatFieldFrames.size());
+
+    cv::Mat averaged;
+    sum.convertTo(averaged, flatFieldFrames[0].type());
+
+    return computeGainMap(averaged);
+}
+
+bool saveGainMap(const cv::Mat& gainMap, const std::string& path) {
+    if (gainMap.empty()) {
+        return false;
+    }
+
+    // Save as OpenCV FileStorage for precision
+    cv::FileStorage fs(path, cv::FileStorage::WRITE);
+    if (!fs.isOpened()) {
+        return false;
+    }
+
+    fs << "gainMap" << gainMap;
+    fs << "rows" << gainMap.rows;
+    fs << "cols" << gainMap.cols;
+    fs.release();
+    return true;
+}
+
+cv::Mat loadGainMap(const std::string& path) {
+    cv::FileStorage fs(path, cv::FileStorage::READ);
+    if (!fs.isOpened()) {
+        return cv::Mat();
+    }
+
+    cv::Mat gainMap;
+    fs["gainMap"] >> gainMap;
+    fs.release();
+    return gainMap;
+}
+
+// ==================== Dark-field Correction ====================
+
+cv::Mat computeDarkField(const std::vector<cv::Mat>& darkFrames) {
+    if (darkFrames.empty()) {
+        return cv::Mat();
+    }
+
+    // Average all dark frames
+    cv::Mat sum;
+    darkFrames[0].convertTo(sum, CV_32F);
+
+    for (size_t i = 1; i < darkFrames.size(); ++i) {
+        cv::Mat temp;
+        darkFrames[i].convertTo(temp, CV_32F);
+        sum += temp;
+    }
+
+    sum /= static_cast<float>(darkFrames.size());
+
+    cv::Mat darkField;
+    sum.convertTo(darkField, darkFrames[0].type());
+    return darkField;
+}
+
+cv::Mat applyFullCorrection(const cv::Mat& input, const cv::Mat& darkField, const cv::Mat& gainMap) {
+    cv::Mat corrected = input.clone();
+
+    // Subtract dark field
+    if (!darkField.empty()) {
+        cv::Mat resizedDark = darkField;
+        if (darkField.size() != input.size()) {
+            cv::resize(darkField, resizedDark, input.size(), 0, 0, cv::INTER_LINEAR);
+        }
+        cv::subtract(corrected, resizedDark, corrected);
+    }
+
+    // Apply flat-field correction
+    if (!gainMap.empty()) {
+        corrected = applyFlatField(corrected, gainMap);
+    }
+
+    return corrected;
+}
+
+// ==================== Vignette Correction ====================
+
+cv::Mat estimateVignette(const cv::Mat& flatFieldImage, int polynomialOrder) {
+    if (flatFieldImage.empty()) {
+        return cv::Mat();
+    }
+
+    cv::Mat gray;
+    if (flatFieldImage.channels() > 1) {
+        cv::cvtColor(flatFieldImage, gray, cv::COLOR_BGR2GRAY);
+    } else {
+        gray = flatFieldImage;
+    }
+
+    cv::Mat floatImage;
+    gray.convertTo(floatImage, CV_32F);
+
+    // Apply strong blur to get vignette pattern
+    cv::Mat blurred;
+    int kernelSize = std::min(gray.cols, gray.rows) / 4;
+    if (kernelSize % 2 == 0) kernelSize++;
+    cv::GaussianBlur(floatImage, blurred, cv::Size(kernelSize, kernelSize), 0);
+
+    // Normalize by center value (assumed brightest for vignette)
+    float centerVal = blurred.at<float>(blurred.rows / 2, blurred.cols / 2);
+    if (centerVal < 1.0f) centerVal = 1.0f;
+
+    cv::Mat vignetteMap;
+    cv::divide(centerVal, blurred, vignetteMap);
+
+    // Clamp extreme values
+    cv::threshold(vignetteMap, vignetteMap, 2.0, 2.0, cv::THRESH_TRUNC);
+
+    return vignetteMap;
+}
+
+cv::Mat correctVignette(const cv::Mat& input, const cv::Mat& vignetteMap) {
+    return applyFlatField(input, vignetteMap);
+}
+
+// ==================== Quality Metrics ====================
+
+double computeLaplacianVariance(const cv::Mat& gray) {
+    cv::Mat grayInput = gray;
+    if (gray.channels() > 1) {
+        cv::cvtColor(gray, grayInput, cv::COLOR_BGR2GRAY);
+    }
+
+    if (grayInput.type() != CV_8UC1) {
+        grayInput.convertTo(grayInput, CV_8UC1);
+    }
+
+    cv::Mat lap;
+    cv::Laplacian(grayInput, lap, CV_64F);
+    cv::Scalar mean, stddev;
+    cv::meanStdDev(lap, mean, stddev);
+    double variance = stddev.val[0] * stddev.val[0];
+    return variance;
+}
+
+double calculateUniformityScore(const cv::Mat& image) {
+    if (image.empty()) {
+        return 0.0;
+    }
+
+    cv::Mat gray;
+    if (image.channels() > 1) {
+        cv::cvtColor(image, gray, cv::COLOR_BGR2GRAY);
+    } else {
+        gray = image;
+    }
+
+    // Divide into grid and calculate statistics
+    const int gridSize = 8;
+    std::vector<double> regionMeans;
+
+    int cellW = gray.cols / gridSize;
+    int cellH = gray.rows / gridSize;
+
+    for (int y = 0; y < gridSize; ++y) {
+        for (int x = 0; x < gridSize; ++x) {
+            cv::Rect roi(x * cellW, y * cellH, cellW, cellH);
+            cv::Mat cell = gray(roi);
+            regionMeans.push_back(cv::mean(cell)[0]);
+        }
+    }
+
+    // Calculate coefficient of variation
+    double sum = 0.0, sumSq = 0.0;
+    for (double m : regionMeans) {
+        sum += m;
+        sumSq += m * m;
+    }
+
+    double mean = sum / regionMeans.size();
+    double variance = (sumSq / regionMeans.size()) - (mean * mean);
+    double stddev = std::sqrt(std::max(0.0, variance));
+
+    // CV as percentage, invert to get uniformity score
+    double cv = (mean > 0) ? (stddev / mean * 100.0) : 100.0;
+
+    // Convert to 0-100 score (lower CV = better uniformity)
+    double score = std::max(0.0, 100.0 - cv * 5.0);
+    return std::min(100.0, score);
+}
+
+// ==================== Calibration Manager ====================
+
+void FlatFieldCalibration::addFlatFieldFrame(const cv::Mat& frame) {
+    if (frame.empty()) return;
+    flatFieldFrames_.push_back(frame.clone());
+
+    if (calibrationSize_.empty()) {
+        calibrationSize_ = frame.size();
+    }
+}
+
+void FlatFieldCalibration::addDarkFrame(const cv::Mat& frame) {
+    if (frame.empty()) return;
+    darkFrames_.push_back(frame.clone());
+}
+
+void FlatFieldCalibration::clearFrames() {
+    flatFieldFrames_.clear();
+    darkFrames_.clear();
+}
+
+bool FlatFieldCalibration::computeCalibration() {
+    if (flatFieldFrames_.empty()) {
+        return false;
+    }
+
+    // Compute dark field if we have dark frames
+    if (!darkFrames_.empty()) {
+        darkField_ = computeDarkField(darkFrames_);
+    }
+
+    // If we have dark field, subtract it from flat field frames first
+    std::vector<cv::Mat> correctedFlatFrames;
+    if (!darkField_.empty()) {
+        for (const auto& frame : flatFieldFrames_) {
+            cv::Mat corrected;
+            cv::subtract(frame, darkField_, corrected);
+            correctedFlatFrames.push_back(corrected);
+        }
+        gainMap_ = computeGainMapFromFrames(correctedFlatFrames);
+    } else {
+        gainMap_ = computeGainMapFromFrames(flatFieldFrames_);
+    }
+
+    if (gainMap_.empty()) {
+        return false;
+    }
+
+    // Calculate uniformity score from first flat-field frame
+    uniformityScore_ = calculateUniformityScore(flatFieldFrames_[0]);
+
+    hasCalibration_ = true;
+    return true;
+}
+
+cv::Mat FlatFieldCalibration::apply(const cv::Mat& input) const {
+    if (!hasCalibration_) {
+        return input.clone();
+    }
+
+    return applyFullCorrection(input, darkField_, gainMap_);
+}
+
+bool FlatFieldCalibration::save(const std::string& path) const {
+    if (!hasCalibration_) {
+        return false;
+    }
+
+    cv::FileStorage fs(path, cv::FileStorage::WRITE);
+    if (!fs.isOpened()) {
+        return false;
+    }
+
+    fs << "gainMap" << gainMap_;
+    fs << "darkField" << darkField_;
+    fs << "uniformityScore" << uniformityScore_;
+    fs << "calibrationWidth" << calibrationSize_.width;
+    fs << "calibrationHeight" << calibrationSize_.height;
+
+    fs.release();
+    return true;
+}
+
+bool FlatFieldCalibration::load(const std::string& path) {
+    cv::FileStorage fs(path, cv::FileStorage::READ);
+    if (!fs.isOpened()) {
+        return false;
+    }
+
+    fs["gainMap"] >> gainMap_;
+    fs["darkField"] >> darkField_;
+    fs["uniformityScore"] >> uniformityScore_;
+
+    int w = 0, h = 0;
+    fs["calibrationWidth"] >> w;
+    fs["calibrationHeight"] >> h;
+    calibrationSize_ = cv::Size(w, h);
+
+    fs.release();
+
+    hasCalibration_ = !gainMap_.empty();
+    return hasCalibration_;
+}
+
+} // namespace wsi

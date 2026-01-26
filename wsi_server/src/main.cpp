@@ -1,0 +1,98 @@
+#include "iiif_server.h"
+#include <iostream>
+#include <string>
+#include <filesystem>
+
+void printUsage(const char* programName) {
+    std::cout << "PathoCam IIIF Tile Server\n\n";
+    std::cout << "Usage: " << programName << " [options] <image_files...>\n\n";
+    std::cout << "Options:\n";
+    std::cout << "  -p, --port <port>      Server port (default: 8080)\n";
+    std::cout << "  -h, --host <host>      Server host (default: 0.0.0.0)\n";
+    std::cout << "  -d, --dir <directory>  Directory containing OME-TIFF images\n";
+    std::cout << "  -w, --web <directory>  Static files directory (default: ./web)\n";
+    std::cout << "  -c, --cache <size>     Tile cache size (default: 1000)\n";
+    std::cout << "  --help                 Show this help message\n\n";
+    std::cout << "Example:\n";
+    std::cout << "  " << programName << " -p 8080 slide1.ome.tiff slide2.ome.tiff\n";
+    std::cout << "  " << programName << " -d /path/to/images\n";
+}
+
+int main(int argc, char* argv[]) {
+    wsi::IIIFServer::Config config;
+    std::vector<std::string> imageFiles;
+    std::string imagesDir;
+
+    // Parse arguments
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+
+        if (arg == "--help") {
+            printUsage(argv[0]);
+            return 0;
+        } else if ((arg == "-p" || arg == "--port") && i + 1 < argc) {
+            config.port = std::stoi(argv[++i]);
+        } else if ((arg == "-h" || arg == "--host") && i + 1 < argc) {
+            config.host = argv[++i];
+        } else if ((arg == "-d" || arg == "--dir") && i + 1 < argc) {
+            imagesDir = argv[++i];
+        } else if ((arg == "-w" || arg == "--web") && i + 1 < argc) {
+            config.staticFilesDir = argv[++i];
+        } else if ((arg == "-c" || arg == "--cache") && i + 1 < argc) {
+            config.tileCacheSize = std::stoi(argv[++i]);
+        } else if (arg[0] != '-') {
+            imageFiles.push_back(arg);
+        }
+    }
+
+    // Load images from directory if specified
+    if (!imagesDir.empty()) {
+        for (const auto& entry : std::filesystem::directory_iterator(imagesDir)) {
+            if (entry.is_regular_file()) {
+                std::string ext = entry.path().extension().string();
+                if (ext == ".tiff" || ext == ".tif" || ext == ".ome.tiff") {
+                    imageFiles.push_back(entry.path().string());
+                }
+            }
+        }
+    }
+
+    if (imageFiles.empty()) {
+        std::cerr << "Error: No image files specified.\n\n";
+        printUsage(argv[0]);
+        return 1;
+    }
+
+    // Create and configure server
+    wsi::IIIFServer server(config);
+
+    // Register images
+    std::cout << "Loading images...\n";
+    for (const auto& file : imageFiles) {
+        std::string id = server.registerImage(file);
+        if (id.empty()) {
+            std::cerr << "Warning: Failed to load " << file << std::endl;
+        }
+    }
+
+    auto images = server.listImages();
+    if (images.empty()) {
+        std::cerr << "Error: No valid images loaded.\n";
+        return 1;
+    }
+
+    std::cout << "\nRegistered " << images.size() << " image(s).\n";
+    std::cout << "Viewer URL: http://" << config.host << ":" << config.port << "/\n";
+    std::cout << "IIIF Base:  http://" << config.host << ":" << config.port << config.basePath << "/\n\n";
+
+    for (const auto& id : images) {
+        std::cout << "  - " << id << ": " << config.basePath << "/" << id << "/info.json\n";
+    }
+
+    std::cout << "\nStarting server... Press Ctrl+C to stop.\n";
+
+    // Run server (blocking)
+    server.run();
+
+    return 0;
+}

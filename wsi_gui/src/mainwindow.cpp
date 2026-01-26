@@ -1,0 +1,683 @@
+#include "mainwindow.h"
+#include "camerapreview.h"
+#include "stagecontrol.h"
+#include "acquisitionpanel.h"
+#include "imageviewer.h"
+#include "scanningcanvas.h"
+#include "exportdialog.h"
+#include "settingsdialog.h"
+#include "calibrationdialog.h"
+
+#ifdef HAVE_SERIAL_PORT
+#include "stage_settings_dialog.h"
+#include <grbl_stage.h>
+#endif
+
+#include <camera_acquisition.h>
+#include <stitching_canvas.h>
+#include <landingmed_importer.h>
+#include <stage_config.h>
+
+#include <opencv2/imgproc.hpp>
+
+#include <QMenuBar>
+#include <QToolBar>
+#include <QStatusBar>
+#include <QDockWidget>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QMessageBox>
+#include <QSettings>
+#include <QCloseEvent>
+#include <QApplication>
+#include <QImage>
+
+MainWindow::MainWindow(QWidget* parent)
+    : QMainWindow(parent)
+    , camera_(std::make_unique<wsi::CameraAcquisition>())
+    , canvas_(std::make_unique<wsi::StitchingCanvas>())
+{
+    setWindowTitle("PathoCam - Manual WSI Scanner");
+    setMinimumSize(1200, 800);
+
+    createActions();
+    createMenus();
+    createToolBars();
+    createDockWidgets();
+    createStatusBar();
+
+    // Central widgets - stacked for switching between modes
+    centralStack_ = new QStackedWidget(this);
+
+    imageViewer_ = new ImageViewer(this);
+    scanningCanvas_ = new ScanningCanvas(this);
+
+    centralStack_->addWidget(imageViewer_);      // Index 0 - Normal view
+    centralStack_->addWidget(scanningCanvas_);   // Index 1 - Scanning view
+
+    setCentralWidget(centralStack_);
+
+    // Start with scanning canvas (more useful for WSI scanner)
+    centralStack_->setCurrentIndex(1);
+
+    // Status timer
+    statusTimer_ = new QTimer(this);
+    connect(statusTimer_, &QTimer::timeout, this, &MainWindow::updateStatusBar);
+    statusTimer_->start(1000);
+
+    loadSettings();
+}
+
+MainWindow::~MainWindow() {
+    saveSettings();
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (isAcquiring_) {
+        auto result = QMessageBox::question(this, "Acquisition in Progress",
+            "An acquisition is in progress. Are you sure you want to quit?",
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+
+        if (result == QMessageBox::No) {
+            event->ignore();
+            return;
+        }
+    }
+
+    saveSettings();
+    event->accept();
+}
+
+void MainWindow::createActions() {
+    // Actions are created in createMenus
+}
+
+void MainWindow::createMenus() {
+    // File menu
+    QMenu* fileMenu = menuBar()->addMenu("&File");
+
+    QAction* newAction = fileMenu->addAction("&New Project", this, &MainWindow::onNewProject);
+    newAction->setShortcut(QKeySequence::New);
+
+    QAction* openAction = fileMenu->addAction("&Open Project...", this, &MainWindow::onOpenProject);
+    openAction->setShortcut(QKeySequence::Open);
+
+    QAction* saveAction = fileMenu->addAction("&Save Project", this, &MainWindow::onSaveProject);
+    saveAction->setShortcut(QKeySequence::Save);
+
+    fileMenu->addSeparator();
+
+    QAction* importAction = fileMenu->addAction("&Import LandingMed...", this, &MainWindow::onImportLandingMed);
+    importAction->setShortcut(QKeySequence("Ctrl+I"));
+
+    QAction* exportAction = fileMenu->addAction("&Export...", this, &MainWindow::onExport);
+    exportAction->setShortcut(QKeySequence("Ctrl+E"));
+
+    fileMenu->addSeparator();
+
+    QAction* exitAction = fileMenu->addAction("E&xit", this, &QWidget::close);
+    exitAction->setShortcut(QKeySequence::Quit);
+
+    // View menu
+    QMenu* viewMenu = menuBar()->addMenu("&View");
+    // Dock widget visibility will be added here
+
+    // Tools menu
+    QMenu* toolsMenu = menuBar()->addMenu("&Tools");
+
+    QAction* startScanAction = toolsMenu->addAction("&Start Auto Scan", this, &MainWindow::onStartScan);
+    startScanAction->setShortcut(QKeySequence(Qt::Key_F5));
+
+    toolsMenu->addSeparator();
+
+    QAction* calibrationAction = toolsMenu->addAction("&Flat-Field Calibration...", this, &MainWindow::onCalibration);
+    calibrationAction->setShortcut(QKeySequence("Ctrl+Shift+C"));
+
+#ifdef HAVE_SERIAL_PORT
+    QAction* stageSettingsAction = toolsMenu->addAction("DIY &Stage Settings...", this, &MainWindow::onStageSettings);
+    stageSettingsAction->setShortcut(QKeySequence("Ctrl+Shift+G"));
+#endif
+
+    toolsMenu->addSeparator();
+
+    QAction* settingsAction = toolsMenu->addAction("&Settings...", this, &MainWindow::onSettings);
+    settingsAction->setShortcut(QKeySequence("Ctrl+,"));
+
+    // Help menu
+    QMenu* helpMenu = menuBar()->addMenu("&Help");
+    helpMenu->addAction("&About PathoCam", this, &MainWindow::onAbout);
+    helpMenu->addAction("About &Qt", qApp, &QApplication::aboutQt);
+}
+
+void MainWindow::createToolBars() {
+    QToolBar* mainToolBar = addToolBar("Main");
+    mainToolBar->setObjectName("MainToolBar");
+    mainToolBar->setMovable(false);
+
+    mainToolBar->addAction("New", this, &MainWindow::onNewProject);
+    mainToolBar->addAction("Open", this, &MainWindow::onOpenProject);
+    mainToolBar->addAction("Save", this, &MainWindow::onSaveProject);
+    mainToolBar->addSeparator();
+    mainToolBar->addAction("Import", this, &MainWindow::onImportLandingMed);
+    mainToolBar->addAction("Export", this, &MainWindow::onExport);
+    mainToolBar->addSeparator();
+    mainToolBar->addAction("Auto Scan (F5)", this, &MainWindow::onStartScan);
+}
+
+void MainWindow::createDockWidgets() {
+    // Camera preview dock
+    cameraDock_ = new QDockWidget("Camera Preview", this);
+    cameraDock_->setObjectName("CameraDock");
+    cameraPreview_ = new CameraPreview(camera_.get(), this);
+    cameraDock_->setWidget(cameraPreview_);
+    addDockWidget(Qt::LeftDockWidgetArea, cameraDock_);
+
+    connect(cameraPreview_, &CameraPreview::connected, this, &MainWindow::onCameraConnected);
+    connect(cameraPreview_, &CameraPreview::disconnected, this, &MainWindow::onCameraDisconnected);
+    connect(cameraPreview_, &CameraPreview::frameCaptured, this, &MainWindow::onFrameCaptured);
+
+    // Stage control dock
+    stageDock_ = new QDockWidget("Stage Control", this);
+    stageDock_->setObjectName("StageDock");
+    stageControl_ = new StageControl(this);
+    stageDock_->setWidget(stageControl_);
+    addDockWidget(Qt::LeftDockWidgetArea, stageDock_);
+
+    // Acquisition panel dock
+    acquisitionDock_ = new QDockWidget("Acquisition", this);
+    acquisitionDock_->setObjectName("AcquisitionDock");
+    acquisitionPanel_ = new AcquisitionPanel(camera_.get(), canvas_.get(), this);
+    acquisitionDock_->setWidget(acquisitionPanel_);
+    addDockWidget(Qt::RightDockWidgetArea, acquisitionDock_);
+
+    connect(acquisitionPanel_, &AcquisitionPanel::started, this, &MainWindow::onAcquisitionStarted);
+    connect(acquisitionPanel_, &AcquisitionPanel::progress, this, &MainWindow::onAcquisitionProgress);
+    connect(acquisitionPanel_, &AcquisitionPanel::completed, this, &MainWindow::onAcquisitionCompleted);
+    connect(acquisitionPanel_, &AcquisitionPanel::error, this, &MainWindow::onAcquisitionError);
+    connect(acquisitionPanel_, &AcquisitionPanel::previewUpdated, this, &MainWindow::onPreviewUpdated);
+    connect(acquisitionPanel_, &AcquisitionPanel::liveFrameUpdated, this, &MainWindow::onLiveFrameUpdated);
+    connect(acquisitionPanel_, &AcquisitionPanel::backgroundUpdated, this, &MainWindow::onBackgroundUpdated);
+
+    // Tab docks on the left
+    tabifyDockWidget(cameraDock_, stageDock_);
+    cameraDock_->raise();
+}
+
+void MainWindow::createStatusBar() {
+    statusLabel_ = new QLabel("Ready");
+    statusBar()->addWidget(statusLabel_, 1);
+
+    progressBar_ = new QProgressBar();
+    progressBar_->setMaximumWidth(200);
+    progressBar_->setVisible(false);
+    statusBar()->addPermanentWidget(progressBar_);
+
+    fpsLabel_ = new QLabel("FPS: --");
+    statusBar()->addPermanentWidget(fpsLabel_);
+
+    memoryLabel_ = new QLabel("Memory: --");
+    statusBar()->addPermanentWidget(memoryLabel_);
+}
+
+void MainWindow::loadSettings() {
+    QSettings settings("PathoCam", "WSI Scanner");
+
+    restoreGeometry(settings.value("geometry").toByteArray());
+    restoreState(settings.value("windowState").toByteArray());
+
+    // Load stage configuration
+    if (settings.contains("stage/port")) {
+        stageConfig_.serialPort = settings.value("stage/port").toString().toStdString();
+        stageConfig_.baudRate = settings.value("stage/baudRate", 115200).toInt();
+        stageConfig_.axisX.stepsPerMm = settings.value("stage/stepsPerMmX", 800.0).toDouble();
+        stageConfig_.axisY.stepsPerMm = settings.value("stage/stepsPerMmY", 800.0).toDouble();
+        stageConfig_.axisZ.stepsPerMm = settings.value("stage/stepsPerMmZ", 800.0).toDouble();
+        stageConfigured_ = true;
+    }
+}
+
+void MainWindow::saveSettings() {
+    QSettings settings("PathoCam", "WSI Scanner");
+
+    settings.setValue("geometry", saveGeometry());
+    settings.setValue("windowState", saveState());
+}
+
+void MainWindow::onNewProject() {
+    currentProjectPath_.clear();
+    canvas_ = std::make_unique<wsi::StitchingCanvas>();
+    imageViewer_->clear();
+    scanningCanvas_->clear();
+    statusLabel_->setText("New project created");
+}
+
+void MainWindow::onOpenProject() {
+    QString path = QFileDialog::getOpenFileName(this, "Open Project",
+        QString(), "PathoCam Projects (*.pcam);;All Files (*)");
+
+    if (path.isEmpty()) return;
+
+    // Load project
+    if (canvas_->loadFromFile(path.toStdString())) {
+        currentProjectPath_ = path;
+        statusLabel_->setText(QString("Project loaded: %1 tiles from %2")
+            .arg(canvas_->getTileCount())
+            .arg(QFileInfo(path).fileName()));
+
+        // Update preview
+        cv::Mat preview = canvas_->exportLevel(0);
+        if (!preview.empty()) {
+            cv::Mat rgb;
+            cv::cvtColor(preview, rgb, cv::COLOR_BGR2RGB);
+            QImage qimg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
+            imageViewer_->setImage(qimg.copy());
+            scanningCanvas_->setBackground(qimg.copy());
+        }
+    } else {
+        QMessageBox::warning(this, "Load Error",
+            "Failed to load project from: " + path);
+    }
+}
+
+void MainWindow::onSaveProject() {
+    if (canvas_->isEmpty()) {
+        QMessageBox::information(this, "Nothing to Save",
+            "No tiles have been captured yet. Start scanning to capture tiles.");
+        return;
+    }
+
+    if (currentProjectPath_.isEmpty()) {
+        QString path = QFileDialog::getSaveFileName(this, "Save Project",
+            QString(), "PathoCam Projects (*.pcam)");
+        if (path.isEmpty()) return;
+        currentProjectPath_ = path;
+    }
+
+    // Save project
+    if (canvas_->saveToFile(currentProjectPath_.toStdString())) {
+        statusLabel_->setText(QString("Project saved: %1 tiles to %2")
+            .arg(canvas_->getTileCount())
+            .arg(QFileInfo(currentProjectPath_).fileName()));
+    } else {
+        QMessageBox::warning(this, "Save Error",
+            "Failed to save project to: " + currentProjectPath_);
+    }
+}
+
+void MainWindow::onImportLandingMed() {
+    QString folderPath = QFileDialog::getExistingDirectory(this, "Import LandingMed Folder",
+        QString(), QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+
+    if (folderPath.isEmpty()) return;
+
+    // Show progress dialog
+    statusLabel_->setText("Importing LandingMed data...");
+    progressBar_->setVisible(true);
+    progressBar_->setRange(0, 100);
+    progressBar_->setValue(0);
+    QApplication::processEvents();
+
+    wsi::LandingMedImporter importer;
+
+    // Set progress callback
+    importer.setProgressCallback([this](int current, int total) {
+        int percent = (total > 0) ? (current * 100 / total) : 0;
+        progressBar_->setValue(percent);
+        QApplication::processEvents();
+    });
+
+    // Import base level only for faster loading
+    if (importer.importBaseLevel(folderPath.toStdString(), *canvas_)) {
+        const auto& info = importer.getScanInfo();
+
+        statusLabel_->setText(QString("Imported: %1 (%2x%3 pixels, %4 tiles)")
+            .arg(QString::fromStdString(info.sampleId))
+            .arg(static_cast<int>(info.overviewWidth))
+            .arg(static_cast<int>(info.overviewHeight))
+            .arg(canvas_->getTileCount()));
+
+        // Update preview
+        cv::Mat preview = canvas_->exportLevel(0);
+        if (!preview.empty()) {
+            cv::Mat rgb;
+            cv::cvtColor(preview, rgb, cv::COLOR_BGR2RGB);
+            QImage qimg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
+            imageViewer_->setImage(qimg.copy());
+            scanningCanvas_->setBackground(qimg.copy(), true);
+        }
+
+        currentProjectPath_.clear();  // Mark as unsaved
+    } else {
+        QMessageBox::warning(this, "Import Error",
+            QString("Failed to import LandingMed folder:\n%1")
+            .arg(QString::fromStdString(importer.getLastError())));
+        statusLabel_->setText("Import failed");
+    }
+
+    progressBar_->setVisible(false);
+}
+
+void MainWindow::onExport() {
+    ExportDialog dialog(canvas_.get(), this);
+    if (dialog.exec() == QDialog::Accepted) {
+        statusLabel_->setText("Export completed");
+    }
+}
+
+void MainWindow::onSettings() {
+    SettingsDialog dialog(this);
+    dialog.exec();
+}
+
+void MainWindow::onCalibration() {
+    CalibrationDialog dialog(camera_.get(), this);
+
+    // If we have existing calibration, pre-load it
+    if (calibration_.isValid()) {
+        // Dialog will show option to keep or replace
+    }
+
+    if (dialog.exec() == QDialog::Accepted && dialog.hasValidCalibration()) {
+        calibration_ = dialog.getCalibration();
+        statusLabel_->setText(QString("Calibration applied (Uniformity: %1%)")
+            .arg(calibration_.getUniformityScore(), 0, 'f', 1));
+
+        // Pass calibration to acquisition panel
+        acquisitionPanel_->setCalibration(&calibration_);
+    }
+}
+
+void MainWindow::onAbout() {
+    QMessageBox::about(this, "About PathoCam",
+        "<h2>PathoCam WSI Scanner</h2>"
+        "<p>Version 1.0.0</p>"
+        "<p>A manual whole slide imaging system for digital pathology.</p>"
+        "<p>Built with Qt6 and OpenCV.</p>");
+}
+
+void MainWindow::onCameraConnected() {
+    statusLabel_->setText("Camera connected");
+    acquisitionPanel_->setEnabled(true);
+}
+
+void MainWindow::onCameraDisconnected() {
+    statusLabel_->setText("Camera disconnected");
+    acquisitionPanel_->setEnabled(false);
+}
+
+void MainWindow::onFrameCaptured() {
+    // Update FPS display
+    double fps = camera_->getActualFps();
+    fpsLabel_->setText(QString("FPS: %1").arg(fps, 0, 'f', 1));
+}
+
+void MainWindow::onAcquisitionStarted() {
+    isAcquiring_ = true;
+    progressBar_->setVisible(false);  // We use real-time status instead
+    statusLabel_->setText("Scanning... Move the stage slowly");
+
+    // Switch to scanning canvas view
+    centralStack_->setCurrentIndex(1);
+    scanningCanvas_->clear();
+}
+
+void MainWindow::onAcquisitionProgress(int current, int total) {
+    Q_UNUSED(current);
+    Q_UNUSED(total);
+    // Progress is now shown in the acquisition panel
+}
+
+void MainWindow::onAcquisitionCompleted() {
+    isAcquiring_ = false;
+    progressBar_->setVisible(false);
+    statusLabel_->setText("Scanning stopped");
+
+    // Keep showing scanning canvas with the result
+}
+
+void MainWindow::onPreviewUpdated(const QImage& preview) {
+    // Update both viewers with the stitched preview
+    if (!preview.isNull()) {
+        imageViewer_->setImage(preview);
+        scanningCanvas_->setBackground(preview);
+    }
+}
+
+void MainWindow::onLiveFrameUpdated(const QImage& frame, double posX, double posY) {
+    // Update scanning canvas with live camera frame
+    if (!frame.isNull()) {
+        scanningCanvas_->setLiveFrame(frame, QPointF(posX, posY));
+        scanningCanvas_->setCurrentPosition(QPointF(posX, posY));
+    }
+}
+
+void MainWindow::onBackgroundUpdated(const QImage& background) {
+    // Update scanning canvas background with auto-fit for first tile
+    if (!background.isNull()) {
+        scanningCanvas_->setBackground(background, true);  // Auto-fit to show full mosaic
+    }
+}
+
+void MainWindow::onAcquisitionError(const QString& error) {
+    isAcquiring_ = false;
+    progressBar_->setVisible(false);
+    statusLabel_->setText("Acquisition failed: " + error);
+
+    QMessageBox::critical(this, "Acquisition Error", error);
+}
+
+void MainWindow::updateStatusBar() {
+    // Update memory usage
+    // This is a simplified version - real implementation would use platform-specific APIs
+    memoryLabel_->setText("Memory: --");
+}
+
+void MainWindow::onStageSettings() {
+#ifdef HAVE_SERIAL_PORT
+    StageSettingsDialog dialog(this);
+    dialog.setConfig(stageConfig_);
+
+    if (dialog.exec() == QDialog::Accepted) {
+        stageConfig_ = dialog.getConfig();
+        stageConfigured_ = true;
+
+        // Save to settings
+        QSettings settings("PathoCam", "WSI Scanner");
+        settings.setValue("stage/port", QString::fromStdString(stageConfig_.serialPort));
+        settings.setValue("stage/baudRate", stageConfig_.baudRate);
+        settings.setValue("stage/stepsPerMmX", stageConfig_.axisX.stepsPerMm);
+        settings.setValue("stage/stepsPerMmY", stageConfig_.axisY.stepsPerMm);
+        settings.setValue("stage/stepsPerMmZ", stageConfig_.axisZ.stepsPerMm);
+
+        statusLabel_->setText("Stage settings updated - Port: " +
+            QString::fromStdString(stageConfig_.serialPort));
+
+        // Reset scan controller to use new settings
+        scanController_.reset();
+    }
+#else
+    QMessageBox::information(this, "Not Available",
+        "DIY Stage support requires Qt SerialPort module.\n\n"
+        "To enable this feature:\n"
+        "1. Open Qt Maintenance Tool\n"
+        "2. Select 'Add or Remove Components'\n"
+        "3. Enable 'Qt Serial Port' under Additional Libraries\n"
+        "4. Rebuild the application");
+#endif
+}
+
+void MainWindow::onStartScan() {
+    // Initialize scan controller if not already done
+    if (!scanController_) {
+        // Create stage based on configuration
+        std::unique_ptr<wsi::StageInterface> stage;
+
+#ifdef HAVE_SERIAL_PORT
+        if (stageConfigured_) {
+            // Use real GRBL stage
+            auto grblStage = std::make_unique<wsi::GrblStage>(
+                stageConfig_.serialPort, stageConfig_.baudRate);
+
+            // Apply configuration
+            grblStage->setStepsPerMm(
+                stageConfig_.axisX.stepsPerMm,
+                stageConfig_.axisY.stepsPerMm,
+                stageConfig_.axisZ.stepsPerMm);
+
+            grblStage->setLimits(wsi::StageLimits{
+                0, stageConfig_.axisX.travel,
+                0, stageConfig_.axisY.travel,
+                0, stageConfig_.axisZ.travel
+            });
+
+            grblStage->setSpeed(stageConfig_.axisX.maxSpeed, stageConfig_.axisZ.maxSpeed);
+
+            stage = std::move(grblStage);
+            statusLabel_->setText("Using GRBL stage on " +
+                QString::fromStdString(stageConfig_.serialPort));
+        } else
+#endif
+        {
+            // Use mock stage for testing
+            stage = std::make_unique<wsi::MockStage>();
+            statusLabel_->setText("Using mock stage (configure real stage in Tools > DIY Stage Settings)");
+        }
+
+        scanController_ = std::make_unique<wsi::ScanController>(std::move(stage));
+
+        // Configure scan settings
+        wsi::ScanConfig config;
+        config.overlap = 0.3;
+        config.tileSize = 512;
+        config.enableAutoFocus = true;
+        config.useSerpentine = true;
+        config.skipEmptyTiles = true;
+        config.enableRealTimeStitching = true;
+        scanController_->setConfig(config);
+
+        // Set camera and canvas
+        scanController_->setCamera(camera_.get());
+        scanController_->setCanvas(canvas_.get());
+
+        // Set callbacks
+        scanController_->setProgressCallback([this](int current, int total, const std::string& status) {
+            QMetaObject::invokeMethod(this, [this, current, total, status]() {
+                progressBar_->setVisible(true);
+                progressBar_->setRange(0, total);
+                progressBar_->setValue(current);
+                statusLabel_->setText(QString::fromStdString(status));
+            }, Qt::QueuedConnection);
+        });
+
+        scanController_->setPreviewCallback([this](const cv::Mat& preview) {
+            if (preview.empty()) return;
+            QMetaObject::invokeMethod(this, [this, preview]() {
+                cv::Mat rgb;
+                cv::cvtColor(preview, rgb, cv::COLOR_BGR2RGB);
+                QImage qimg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
+                scanningCanvas_->setBackground(qimg.copy(), true);
+            }, Qt::QueuedConnection);
+        });
+
+        if (!scanController_->initialize()) {
+            QMessageBox::warning(this, "Scan Init Failed",
+                "Failed to initialize stage controller.\n"
+                "Make sure the stage is connected and powered on.");
+            scanController_.reset();
+            return;
+        }
+    }
+
+    // Get preview image from camera
+    cv::Mat preview;
+    if (camera_) {
+        preview = camera_->getCurrentFrame();
+    }
+
+    if (preview.empty()) {
+        QMessageBox::warning(this, "No Preview",
+            "Cannot obtain preview image for ROI detection.\n"
+            "Make sure the camera is connected and capturing.");
+        return;
+    }
+
+    // Detect ROI
+    statusLabel_->setText("Detecting tissue region...");
+    QApplication::processEvents();
+
+    if (!scanController_->detectROI(preview)) {
+        QMessageBox::warning(this, "ROI Detection Failed",
+            "Failed to detect region of interest.\n"
+            "Make sure there is visible tissue in the field of view.");
+        return;
+    }
+
+    // Plan scan path
+    if (!scanController_->planScanPath()) {
+        QMessageBox::warning(this, "Planning Failed", "Failed to plan scan path.");
+        return;
+    }
+
+    // Show scan preview
+    cv::Mat scanPreview = scanController_->generateScanPreview(preview);
+    if (!scanPreview.empty()) {
+        cv::Mat rgb;
+        cv::cvtColor(scanPreview, rgb, cv::COLOR_BGR2RGB);
+        QImage qimg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
+        scanningCanvas_->setBackground(qimg.copy(), true);
+    }
+
+    // Confirm with user
+    int tileCount = scanController_->getTileCount();
+    auto result = QMessageBox::question(this, "Start Scan",
+        QString("Ready to scan %1 tiles.\n\nProceed with automatic scanning?").arg(tileCount),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+
+    if (result != QMessageBox::Yes) {
+        statusLabel_->setText("Scan cancelled");
+        return;
+    }
+
+    // Clear canvas and start scan
+    canvas_->clear();
+    isAcquiring_ = true;
+    centralStack_->setCurrentIndex(1);
+
+    // Run scan in background thread
+    QtConcurrent::run([this]() {
+        bool success = scanController_->runScan();
+
+        QMetaObject::invokeMethod(this, [this, success]() {
+            isAcquiring_ = false;
+            progressBar_->setVisible(false);
+
+            if (success) {
+                statusLabel_->setText(QString("Scan completed: %1 tiles")
+                    .arg(canvas_->getTileCount()));
+                QMessageBox::information(this, "Scan Complete",
+                    "Automatic scanning completed successfully.\n"
+                    "You can now export the result.");
+            } else {
+                auto status = scanController_->getStatus();
+                if (status == wsi::ScanStatus::Cancelled) {
+                    statusLabel_->setText("Scan cancelled");
+                } else {
+                    statusLabel_->setText("Scan failed: " +
+                        QString::fromStdString(scanController_->getStatusMessage()));
+                    QMessageBox::critical(this, "Scan Error",
+                        QString::fromStdString(scanController_->getStatusMessage()));
+                }
+            }
+
+            // Update preview with final result
+            cv::Mat result = canvas_->exportLevel(0);
+            if (!result.empty()) {
+                cv::Mat rgb;
+                cv::cvtColor(result, rgb, cv::COLOR_BGR2RGB);
+                QImage qimg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
+                imageViewer_->setImage(qimg.copy());
+                scanningCanvas_->setBackground(qimg.copy(), true);
+            }
+        }, Qt::QueuedConnection);
+    });
+}

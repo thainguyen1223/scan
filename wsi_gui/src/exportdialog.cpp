@@ -1,0 +1,168 @@
+#include "exportdialog.h"
+#include <stitching_canvas.h>
+#include <ome_tiff_writer.h>
+
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QPushButton>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QImageWriter>
+#include <opencv2/imgcodecs.hpp>
+
+ExportDialog::ExportDialog(wsi::StitchingCanvas* canvas, QWidget* parent)
+    : QDialog(parent), canvas_(canvas)
+{
+    setWindowTitle("Export Image");
+    setMinimumWidth(400);
+    setupUI();
+}
+
+void ExportDialog::setupUI() {
+    auto* layout = new QVBoxLayout(this);
+
+    // Output settings
+    auto* outputGroup = new QGroupBox("Output");
+    auto* outputLayout = new QFormLayout(outputGroup);
+
+    auto* pathRow = new QHBoxLayout();
+    pathEdit_ = new QLineEdit();
+    auto* browseBtn = new QPushButton("Browse...");
+    pathRow->addWidget(pathEdit_, 1);
+    pathRow->addWidget(browseBtn);
+    outputLayout->addRow("Path:", pathRow);
+
+    formatCombo_ = new QComboBox();
+    formatCombo_->addItem("BigTIFF (.tiff) - Recommended for WSI");
+    formatCombo_->addItem("PNG (.png) - Lossless, web compatible");
+    formatCombo_->addItem("JPEG (.jpg) - Smaller file size");
+    formatCombo_->addItem("OME-TIFF (.ome.tiff) - Scientific format");
+    formatCombo_->addItem("SVS - Aperio (.svs) - Pathology viewers");
+    outputLayout->addRow("Format:", formatCombo_);
+
+    pyramidLevels_ = new QSpinBox();
+    pyramidLevels_->setRange(1, 10);
+    pyramidLevels_->setValue(4);
+    outputLayout->addRow("Pyramid Levels:", pyramidLevels_);
+
+    layout->addWidget(outputGroup);
+
+    // Cloud upload
+    auto* cloudGroup = new QGroupBox("Cloud Upload");
+    auto* cloudLayout = new QVBoxLayout(cloudGroup);
+
+    uploadToCloud_ = new QCheckBox("Upload to AWS S3 after export");
+    cloudLayout->addWidget(uploadToCloud_);
+
+    layout->addWidget(cloudGroup);
+
+    // Buttons
+    auto* btnRow = new QHBoxLayout();
+    auto* cancelBtn = new QPushButton("Cancel");
+    auto* exportBtn = new QPushButton("Export");
+    exportBtn->setDefault(true);
+    btnRow->addStretch();
+    btnRow->addWidget(cancelBtn);
+    btnRow->addWidget(exportBtn);
+    layout->addLayout(btnRow);
+
+    // Connections
+    connect(browseBtn, &QPushButton::clicked, this, &ExportDialog::onBrowse);
+    connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
+    connect(exportBtn, &QPushButton::clicked, this, &ExportDialog::onExport);
+}
+
+void ExportDialog::onBrowse() {
+    QString filter;
+    switch (formatCombo_->currentIndex()) {
+        case 0: filter = "BigTIFF (*.tiff)"; break;
+        case 1: filter = "PNG Image (*.png)"; break;
+        case 2: filter = "JPEG Image (*.jpg *.jpeg)"; break;
+        case 3: filter = "OME-TIFF (*.ome.tiff)"; break;
+        case 4: filter = "SVS Files (*.svs)"; break;
+        default: filter = "All Files (*)"; break;
+    }
+
+    QString path = QFileDialog::getSaveFileName(this, "Export As", QString(), filter);
+    if (!path.isEmpty()) {
+        pathEdit_->setText(path);
+    }
+}
+
+void ExportDialog::onExport() {
+    if (pathEdit_->text().isEmpty()) {
+        QMessageBox::warning(this, "Export", "Please specify an output path.");
+        return;
+    }
+
+    bool success = false;
+    QString path = pathEdit_->text();
+
+    // Auto-add extension if not present
+    QString expectedExt;
+    switch (formatCombo_->currentIndex()) {
+        case 0: expectedExt = ".tiff"; break;
+        case 1: expectedExt = ".png"; break;
+        case 2: expectedExt = ".jpg"; break;
+        case 3: expectedExt = ".ome.tiff"; break;
+        case 4: expectedExt = ".svs"; break;
+        default: expectedExt = ".tiff"; break;
+    }
+
+    if (!path.toLower().endsWith(expectedExt) &&
+        !(formatCombo_->currentIndex() == 2 && path.toLower().endsWith(".jpeg"))) {
+        path += expectedExt;
+        pathEdit_->setText(path);
+    }
+
+    std::string outputPath = path.toStdString();
+    int levels = pyramidLevels_->value();
+
+    // Export based on selected format
+    switch (formatCombo_->currentIndex()) {
+        case 0:  // BigTIFF
+            success = wsi::writeOmeTiff(outputPath, *canvas_, levels);
+            break;
+        case 1:  // PNG
+        case 2:  // JPEG
+        {
+            // Export as simple image using OpenCV
+            cv::Mat image = canvas_->exportLevel(0);
+            if (!image.empty()) {
+                // Convert BGR to RGB for correct color display in standard viewers
+                cv::Mat rgbImage;
+                cv::cvtColor(image, rgbImage, cv::COLOR_BGR2RGB);
+
+                std::vector<int> params;
+                if (formatCombo_->currentIndex() == 2) {
+                    params.push_back(cv::IMWRITE_JPEG_QUALITY);
+                    params.push_back(95);  // High quality JPEG
+                } else {
+                    params.push_back(cv::IMWRITE_PNG_COMPRESSION);
+                    params.push_back(6);  // Balanced compression
+                }
+                success = cv::imwrite(outputPath, rgbImage, params);
+            }
+            break;
+        }
+        case 3:  // OME-TIFF
+            success = wsi::writeOmeTiff(outputPath, *canvas_, levels);
+            break;
+        case 4:  // SVS
+            success = wsi::writeSvs(outputPath, *canvas_, levels);
+            break;
+        default:
+            success = wsi::writeOmeTiff(outputPath, *canvas_, levels);
+            break;
+    }
+
+    if (success) {
+        QMessageBox::information(this, "Export",
+            QString("Export completed successfully.\n\nFile: %1").arg(path));
+        accept();
+    } else {
+        QMessageBox::critical(this, "Export", "Export failed.");
+    }
+}

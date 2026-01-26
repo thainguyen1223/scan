@@ -1,0 +1,125 @@
+#pragma once
+
+#include <QWidget>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QDoubleSpinBox>
+#include <QProgressBar>
+#include <QLabel>
+#include <QTimer>
+#include <QThread>
+#include <memory>
+
+namespace wsi {
+    class CameraAcquisition;
+    class StitchingCanvas;
+    class ManualStitcher;
+    class FlatFieldCalibration;
+    struct StitchResult;
+    struct ManualStitcherConfig;
+}
+
+class StitchWorker;
+
+class AcquisitionPanel : public QWidget {
+    Q_OBJECT
+
+public:
+    AcquisitionPanel(wsi::CameraAcquisition* camera, wsi::StitchingCanvas* canvas, QWidget* parent = nullptr);
+    ~AcquisitionPanel();
+
+signals:
+    void started();
+    void progress(int current, int total);
+    void completed();
+    void error(const QString& message);
+    void previewUpdated(const QImage& preview);
+    void liveFrameUpdated(const QImage& frame, double posX, double posY);
+    void backgroundUpdated(const QImage& background);
+    void requestFrame();
+
+public slots:
+    void startScanning();
+    void stopScanning();
+    void resetCanvas();
+    void setCalibration(wsi::FlatFieldCalibration* calibration);
+
+private slots:
+    void onStitchResult(bool captured, bool tooBlurry, bool notEnoughMove,
+                        bool tooMuchMove, bool matchFailed,
+                        double blurScore, double movement, int matchCount,
+                        double posX, double posY, int tileCount);
+    void onCanvasUpdate(const QImage& preview);
+    void onLiveFrame(const QImage& frame, double posX, double posY);
+    void updateConfig();
+
+private:
+    void setupUI();
+    void updateStatusDisplay(const QString& status, const QString& color = "white");
+
+    wsi::CameraAcquisition* camera_;
+    wsi::StitchingCanvas* canvas_;
+    std::unique_ptr<wsi::ManualStitcher> stitcher_;
+
+    // Worker thread
+    QThread* workerThread_ = nullptr;
+    StitchWorker* worker_ = nullptr;
+
+    // UI elements - Settings
+    QDoubleSpinBox* blurThreshold_;
+    QDoubleSpinBox* minMovement_;
+    QDoubleSpinBox* maxMovement_;
+    QSpinBox* minMatches_;
+
+    // UI elements - Control
+    QPushButton* startBtn_;
+    QPushButton* stopBtn_;
+    QPushButton* resetBtn_;
+
+    // UI elements - Status
+    QLabel* statusLabel_;
+    QLabel* blurLabel_;
+    QLabel* movementLabel_;
+    QLabel* matchesLabel_;
+    QLabel* positionLabel_;
+    QLabel* tilesLabel_;
+
+    // State
+    QTimer* frameTimer_;
+    bool isRunning_ = false;
+
+    // Flat-field calibration
+    wsi::FlatFieldCalibration* calibration_ = nullptr;
+};
+
+// Worker class for background processing
+class StitchWorker : public QObject {
+    Q_OBJECT
+
+public:
+    StitchWorker(wsi::CameraAcquisition* camera, wsi::ManualStitcher* stitcher);
+
+    void setCalibration(wsi::FlatFieldCalibration* calibration) { calibration_ = calibration; }
+
+public slots:
+    void start();
+    void stop();
+    void processFrame();
+
+signals:
+    void resultReady(bool captured, bool tooBlurry, bool notEnoughMove,
+                     bool tooMuchMove, bool matchFailed,
+                     double blurScore, double movement, int matchCount,
+                     double posX, double posY, int tileCount);
+    void canvasUpdated(const QImage& preview);
+    void liveFrameReady(const QImage& frame, double posX, double posY);
+    void finished();
+
+private:
+    wsi::CameraAcquisition* camera_;
+    wsi::ManualStitcher* stitcher_;
+    wsi::FlatFieldCalibration* calibration_ = nullptr;
+    bool running_ = false;
+    QTimer* timer_ = nullptr;
+    int frameSkipCounter_ = 0;
+};

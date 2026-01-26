@@ -1,0 +1,90 @@
+#pragma once
+
+#include <opencv2/opencv.hpp>
+#include <string>
+
+namespace wsi {
+
+// ==================== Flat-field Correction ====================
+
+// Apply flat‑field correction using a precomputed gain map.
+// `gainMap` should be same size as `input` and contain per‑pixel gain values.
+cv::Mat applyFlatField(const cv::Mat& input, const cv::Mat& gainMap);
+
+// Compute gain map from a flat-field (uniform illumination) reference image.
+// The gain map normalizes each pixel to the mean intensity.
+// `flatFieldImage` should be captured with uniform white/gray background.
+cv::Mat computeGainMap(const cv::Mat& flatFieldImage);
+
+// Create gain map by averaging multiple flat-field frames (for noise reduction)
+cv::Mat computeGainMapFromFrames(const std::vector<cv::Mat>& flatFieldFrames);
+
+// Save/load gain map to/from file
+bool saveGainMap(const cv::Mat& gainMap, const std::string& path);
+cv::Mat loadGainMap(const std::string& path);
+
+// ==================== Dark-field Correction ====================
+
+// Compute dark-field (black reference) from frames captured with lens cap on
+cv::Mat computeDarkField(const std::vector<cv::Mat>& darkFrames);
+
+// Apply dark-field subtraction and flat-field correction in one step
+// corrected = (input - darkField) * gainMap
+cv::Mat applyFullCorrection(const cv::Mat& input, const cv::Mat& darkField, const cv::Mat& gainMap);
+
+// ==================== Vignette Correction ====================
+
+// Estimate vignette pattern from a single flat-field image using polynomial fitting
+cv::Mat estimateVignette(const cv::Mat& flatFieldImage, int polynomialOrder = 4);
+
+// Apply vignette correction using radial polynomial model
+cv::Mat correctVignette(const cv::Mat& input, const cv::Mat& vignetteMap);
+
+// ==================== Quality Metrics ====================
+
+// Compute Laplacian variance to estimate blur. Returns a double; lower means blurrier.
+double computeLaplacianVariance(const cv::Mat& gray);
+
+// Calculate illumination uniformity score (0-100, higher is better)
+double calculateUniformityScore(const cv::Mat& image);
+
+// ==================== Calibration Manager ====================
+
+class FlatFieldCalibration {
+public:
+    FlatFieldCalibration() = default;
+
+    // Calibration workflow
+    void addFlatFieldFrame(const cv::Mat& frame);
+    void addDarkFrame(const cv::Mat& frame);
+    void clearFrames();
+
+    // Compute calibration from collected frames
+    bool computeCalibration();
+
+    // Apply calibration to a frame
+    cv::Mat apply(const cv::Mat& input) const;
+
+    // Check if calibration is valid
+    bool isValid() const { return hasCalibration_; }
+
+    // Get calibration info
+    int getFlatFieldFrameCount() const { return static_cast<int>(flatFieldFrames_.size()); }
+    int getDarkFrameCount() const { return static_cast<int>(darkFrames_.size()); }
+    double getUniformityScore() const { return uniformityScore_; }
+
+    // Save/load calibration
+    bool save(const std::string& path) const;
+    bool load(const std::string& path);
+
+private:
+    std::vector<cv::Mat> flatFieldFrames_;
+    std::vector<cv::Mat> darkFrames_;
+    cv::Mat gainMap_;
+    cv::Mat darkField_;
+    bool hasCalibration_ = false;
+    double uniformityScore_ = 0.0;
+    cv::Size calibrationSize_;
+};
+
+} // namespace wsi

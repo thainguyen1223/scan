@@ -1,0 +1,608 @@
+#include "iiif_server.h"
+#include "tile_cache.h"
+#include <httplib.h>
+#include <opencv2/opencv.hpp>
+#include <tiffio.h>
+#include <thread>
+#include <atomic>
+#include <iostream>
+#include <sstream>
+#include <regex>
+#include <filesystem>
+
+namespace wsi {
+
+// Image information structure
+struct ImageInfo {
+    std::string id;
+    std::string path;
+    int width = 0;
+    int height = 0;
+    int tileWidth = 256;
+    int tileHeight = 256;
+    int numLevels = 1;
+    std::vector<std::pair<int, int>> levelDimensions;  // width, height per level
+};
+
+class IIIFServer::Impl {
+public:
+    Config config_;
+    std::unique_ptr<httplib::Server> server_;
+    std::unique_ptr<TileCache> cache_;
+    std::unordered_map<std::string, ImageInfo> images_;
+    std::mutex imagesMutex_;
+    std::atomic<bool> running_{false};
+    std::thread serverThread_;
+
+    Impl() : cache_(std::make_unique<TileCache>(1000)) {}
+
+    ~Impl() {
+        stop();
+    }
+
+    void stop() {
+        if (running_ && server_) {
+            server_->stop();
+            running_ = false;
+            if (serverThread_.joinable()) {
+                serverThread_.join();
+            }
+        }
+    }
+
+    // Parse IIIF region parameter
+    bool parseRegion(const std::string& region, const ImageInfo& info, int level,
+                     int& x, int& y, int& w, int& h) {
+        int levelWidth = info.levelDimensions[level].first;
+        int levelHeight = info.levelDimensions[level].second;
+
+        if (region == "full") {
+            x = 0; y = 0;
+            w = levelWidth;
+            h = levelHeight;
+            return true;
+        }
+
+        if (region == "square") {
+            int size = std::min(levelWidth, levelHeight);
+            x = (levelWidth - size) / 2;
+            y = (levelHeight - size) / 2;
+            w = h = size;
+            return true;
+        }
+
+        // pct:x,y,w,h
+        if (region.substr(0, 4) == "pct:") {
+            float px, py, pw, ph;
+            if (sscanf(region.c_str() + 4, "%f,%f,%f,%f", &px, &py, &pw, &ph) == 4) {
+                x = static_cast<int>(px * levelWidth / 100);
+                y = static_cast<int>(py * levelHeight / 100);
+                w = static_cast<int>(pw * levelWidth / 100);
+                h = static_cast<int>(ph * levelHeight / 100);
+                return true;
+            }
+        }
+
+        // x,y,w,h
+        if (sscanf(region.c_str(), "%d,%d,%d,%d", &x, &y, &w, &h) == 4) {
+            // Scale to level
+            int scale = 1 << level;
+            x /= scale;
+            y /= scale;
+            w /= scale;
+            h /= scale;
+            return true;
+        }
+
+        return false;
+    }
+
+    // Parse IIIF size parameter
+    bool parseSize(const std::string& size, int regionW, int regionH,
+                   int& outW, int& outH) {
+        if (size == "max" || size == "full") {
+            outW = regionW;
+            outH = regionH;
+            return true;
+        }
+
+        // ^w,h or w,h
+        std::string sizeStr = size;
+        bool upscale = false;
+        if (sizeStr[0] == '^') {
+            upscale = true;
+            sizeStr = sizeStr.substr(1);
+        }
+
+        // w,
+        if (sizeStr.back() == ',') {
+            int w;
+            if (sscanf(sizeStr.c_str(), "%d,", &w) == 1) {
+                outW = w;
+                outH = static_cast<int>(static_cast<double>(regionH) * w / regionW);
+                return true;
+            }
+        }
+
+        // ,h
+        if (sizeStr[0] == ',') {
+            int h;
+            if (sscanf(sizeStr.c_str(), ",%d", &h) == 1) {
+                outH = h;
+                outW = static_cast<int>(static_cast<double>(regionW) * h / regionH);
+                return true;
+            }
+        }
+
+        // pct:n
+        if (sizeStr.substr(0, 4) == "pct:") {
+            float pct;
+            if (sscanf(sizeStr.c_str() + 4, "%f", &pct) == 1) {
+                outW = static_cast<int>(regionW * pct / 100);
+                outH = static_cast<int>(regionH * pct / 100);
+                return true;
+            }
+        }
+
+        // w,h
+        if (sscanf(sizeStr.c_str(), "%d,%d", &outW, &outH) == 2) {
+            return true;
+        }
+
+        // !w,h (best fit)
+        if (sizeStr[0] == '!') {
+            int maxW, maxH;
+            if (sscanf(sizeStr.c_str() + 1, "%d,%d", &maxW, &maxH) == 2) {
+                double scale = std::min(
+                    static_cast<double>(maxW) / regionW,
+                    static_cast<double>(maxH) / regionH);
+                outW = static_cast<int>(regionW * scale);
+                outH = static_cast<int>(regionH * scale);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Load image info from OME-TIFF
+    bool loadImageInfo(const std::string& path, ImageInfo& info) {
+        TIFF* tif = TIFFOpen(path.c_str(), "r");
+        if (!tif) return false;
+
+        info.path = path;
+        info.numLevels = 0;
+
+        // Count directories (pyramid levels)
+        do {
+            uint32_t width, height;
+            TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &width);
+            TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &height);
+
+            if (info.numLevels == 0) {
+                info.width = width;
+                info.height = height;
+
+                // Try to get tile size
+                uint32_t tileW, tileH;
+                if (TIFFGetField(tif, TIFFTAG_TILEWIDTH, &tileW) &&
+                    TIFFGetField(tif, TIFFTAG_TILELENGTH, &tileH)) {
+                    info.tileWidth = tileW;
+                    info.tileHeight = tileH;
+                }
+            }
+
+            info.levelDimensions.emplace_back(width, height);
+            info.numLevels++;
+
+        } while (TIFFReadDirectory(tif));
+
+        TIFFClose(tif);
+        return info.numLevels > 0;
+    }
+
+    // Read tile from TIFF
+    cv::Mat readTile(const ImageInfo& info, int level, int tileX, int tileY) {
+        TIFF* tif = TIFFOpen(info.path.c_str(), "r");
+        if (!tif) return cv::Mat();
+
+        // Go to correct directory (level)
+        for (int i = 0; i < level; ++i) {
+            if (!TIFFReadDirectory(tif)) {
+                TIFFClose(tif);
+                return cv::Mat();
+            }
+        }
+
+        int levelW = info.levelDimensions[level].first;
+        int levelH = info.levelDimensions[level].second;
+
+        int x = tileX * info.tileWidth;
+        int y = tileY * info.tileHeight;
+
+        if (x >= levelW || y >= levelH) {
+            TIFFClose(tif);
+            return cv::Mat();
+        }
+
+        int w = std::min(info.tileWidth, levelW - x);
+        int h = std::min(info.tileHeight, levelH - y);
+
+        cv::Mat tile;
+
+        // Check if tiled TIFF
+        if (TIFFIsTiled(tif)) {
+            // Read tile directly
+            tsize_t tileSize = TIFFTileSize(tif);
+            std::vector<unsigned char> buffer(tileSize);
+
+            if (TIFFReadTile(tif, buffer.data(), x, y, 0, 0) > 0) {
+                uint16_t samplesPerPixel = 3;
+                uint16_t bitsPerSample = 8;
+                TIFFGetField(tif, TIFFTAG_SAMPLESPERPIXEL, &samplesPerPixel);
+                TIFFGetField(tif, TIFFTAG_BITSPERSAMPLE, &bitsPerSample);
+
+                int type = (samplesPerPixel == 3) ? CV_8UC3 : CV_8UC1;
+                tile = cv::Mat(info.tileHeight, info.tileWidth, type, buffer.data()).clone();
+
+                // Crop to actual size if at edge
+                if (w < info.tileWidth || h < info.tileHeight) {
+                    tile = tile(cv::Rect(0, 0, w, h)).clone();
+                }
+            }
+        } else {
+            // Read scanlines
+            uint16_t samplesPerPixel = 3;
+            TIFFGetField(tif, TIFFTAG_SAMPLESPERPIXEL, &samplesPerPixel);
+
+            int type = (samplesPerPixel == 3) ? CV_8UC3 : CV_8UC1;
+            tile = cv::Mat(h, w, type);
+
+            tsize_t scanlineSize = TIFFScanlineSize(tif);
+            std::vector<unsigned char> scanline(scanlineSize);
+
+            for (int row = 0; row < h; ++row) {
+                if (TIFFReadScanline(tif, scanline.data(), y + row) > 0) {
+                    memcpy(tile.ptr(row), scanline.data() + x * samplesPerPixel, w * samplesPerPixel);
+                }
+            }
+        }
+
+        TIFFClose(tif);
+        return tile;
+    }
+
+    // Generate info.json
+    std::string generateInfoJson(const ImageInfo& info, const std::string& baseUrl) {
+        std::ostringstream json;
+        json << "{\n";
+        json << "  \"@context\": \"http://iiif.io/api/image/3/context.json\",\n";
+        json << "  \"id\": \"" << baseUrl << "/" << info.id << "\",\n";
+        json << "  \"type\": \"ImageService3\",\n";
+        json << "  \"protocol\": \"http://iiif.io/api/image\",\n";
+        json << "  \"profile\": \"level2\",\n";
+        json << "  \"width\": " << info.width << ",\n";
+        json << "  \"height\": " << info.height << ",\n";
+
+        // Tiles
+        json << "  \"tiles\": [{\n";
+        json << "    \"width\": " << info.tileWidth << ",\n";
+        json << "    \"height\": " << info.tileHeight << ",\n";
+        json << "    \"scaleFactors\": [";
+        for (int i = 0; i < info.numLevels; ++i) {
+            if (i > 0) json << ", ";
+            json << (1 << i);
+        }
+        json << "]\n";
+        json << "  }],\n";
+
+        // Sizes
+        json << "  \"sizes\": [\n";
+        for (int i = info.numLevels - 1; i >= 0; --i) {
+            json << "    {\"width\": " << info.levelDimensions[i].first
+                 << ", \"height\": " << info.levelDimensions[i].second << "}";
+            if (i > 0) json << ",";
+            json << "\n";
+        }
+        json << "  ],\n";
+
+        // Rights and extra info
+        json << "  \"extraFormats\": [\"jpg\", \"png\"],\n";
+        json << "  \"extraQualities\": [\"default\", \"gray\"],\n";
+        json << "  \"extraFeatures\": [\"regionByPx\", \"sizeByW\", \"sizeByH\", \"sizeByWh\", \"sizeByPct\"]\n";
+        json << "}\n";
+
+        return json.str();
+    }
+
+    void setupRoutes() {
+        if (!server_) {
+            server_ = std::make_unique<httplib::Server>();
+        }
+
+        // CORS middleware
+        if (config_.enableCors) {
+            server_->set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
+                res.set_header("Access-Control-Allow-Origin", config_.corsOrigin);
+                res.set_header("Access-Control-Allow-Methods", "GET, OPTIONS");
+                res.set_header("Access-Control-Allow-Headers", "Content-Type");
+
+                if (req.method == "OPTIONS") {
+                    res.status = 204;
+                    return httplib::Server::HandlerResponse::Handled;
+                }
+                return httplib::Server::HandlerResponse::Unhandled;
+            });
+        }
+
+        std::string basePath = config_.basePath;
+
+        // Info.json endpoint
+        server_->Get(basePath + R"(/([^/]+)/info\.json)", [this, basePath](const httplib::Request& req, httplib::Response& res) {
+            std::string imageId = req.matches[1];
+
+            std::lock_guard<std::mutex> lock(imagesMutex_);
+            auto it = images_.find(imageId);
+            if (it == images_.end()) {
+                res.status = 404;
+                res.set_content("{\"error\": \"Image not found\"}", "application/json");
+                return;
+            }
+
+            std::string baseUrl = "http://" + config_.host + ":" + std::to_string(config_.port) + basePath;
+            std::string json = generateInfoJson(it->second, baseUrl);
+
+            res.set_header("Content-Type", "application/ld+json");
+            res.set_content(json, "application/ld+json");
+        });
+
+        // Image request endpoint: /{id}/{region}/{size}/{rotation}/{quality}.{format}
+        server_->Get(basePath + R"(/([^/]+)/([^/]+)/([^/]+)/([^/]+)/([^/]+)\.([^/]+))",
+            [this](const httplib::Request& req, httplib::Response& res) {
+            std::string imageId = req.matches[1];
+            std::string region = req.matches[2];
+            std::string size = req.matches[3];
+            std::string rotation = req.matches[4];
+            std::string quality = req.matches[5];
+            std::string format = req.matches[6];
+
+            std::lock_guard<std::mutex> lock(imagesMutex_);
+            auto it = images_.find(imageId);
+            if (it == images_.end()) {
+                res.status = 404;
+                return;
+            }
+
+            const ImageInfo& info = it->second;
+
+            // Determine best level based on size
+            int level = 0;
+            int targetW = info.width, targetH = info.height;
+            parseSize(size, info.width, info.height, targetW, targetH);
+
+            for (int l = 0; l < info.numLevels; ++l) {
+                if (info.levelDimensions[l].first >= targetW) {
+                    level = l;
+                }
+            }
+
+            // Parse region
+            int x, y, w, h;
+            if (!parseRegion(region, info, level, x, y, w, h)) {
+                res.status = 400;
+                res.set_content("{\"error\": \"Invalid region\"}", "application/json");
+                return;
+            }
+
+            // Calculate tiles needed
+            int startTileX = x / info.tileWidth;
+            int startTileY = y / info.tileHeight;
+            int endTileX = (x + w - 1) / info.tileWidth;
+            int endTileY = (y + h - 1) / info.tileHeight;
+
+            // Composite tiles
+            cv::Mat composite = cv::Mat::zeros(
+                (endTileY - startTileY + 1) * info.tileHeight,
+                (endTileX - startTileX + 1) * info.tileWidth,
+                CV_8UC3);
+
+            for (int ty = startTileY; ty <= endTileY; ++ty) {
+                for (int tx = startTileX; tx <= endTileX; ++tx) {
+                    TileCache::TileKey key{imageId, level, tx, ty};
+                    cv::Mat tile = cache_->get(key);
+
+                    if (tile.empty()) {
+                        tile = readTile(info, level, tx, ty);
+                        if (!tile.empty()) {
+                            cache_->put(key, tile);
+                        }
+                    }
+
+                    if (!tile.empty()) {
+                        int destX = (tx - startTileX) * info.tileWidth;
+                        int destY = (ty - startTileY) * info.tileHeight;
+                        cv::Rect roi(destX, destY, tile.cols, tile.rows);
+                        tile.copyTo(composite(roi));
+                    }
+                }
+            }
+
+            // Crop to exact region
+            int cropX = x - startTileX * info.tileWidth;
+            int cropY = y - startTileY * info.tileHeight;
+            cv::Mat cropped = composite(cv::Rect(cropX, cropY, w, h)).clone();
+
+            // Resize if needed
+            int outW, outH;
+            parseSize(size, w, h, outW, outH);
+            if (outW != w || outH != h) {
+                cv::resize(cropped, cropped, cv::Size(outW, outH), 0, 0, cv::INTER_LINEAR);
+            }
+
+            // Apply rotation
+            float angle = 0;
+            if (rotation != "0" && rotation != "!0") {
+                angle = std::stof(rotation.substr(rotation[0] == '!' ? 1 : 0));
+            }
+            if (angle != 0) {
+                cv::Point2f center(cropped.cols / 2.0f, cropped.rows / 2.0f);
+                cv::Mat rotMat = cv::getRotationMatrix2D(center, angle, 1.0);
+                cv::warpAffine(cropped, cropped, rotMat, cropped.size());
+            }
+
+            // Apply quality
+            if (quality == "gray") {
+                cv::cvtColor(cropped, cropped, cv::COLOR_BGR2GRAY);
+            }
+
+            // Encode
+            std::vector<uchar> buffer;
+            std::string contentType;
+
+            if (format == "jpg" || format == "jpeg") {
+                std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, 85};
+                cv::imencode(".jpg", cropped, buffer, params);
+                contentType = "image/jpeg";
+            } else if (format == "png") {
+                cv::imencode(".png", cropped, buffer);
+                contentType = "image/png";
+            } else if (format == "webp") {
+                std::vector<int> params = {cv::IMWRITE_WEBP_QUALITY, 85};
+                cv::imencode(".webp", cropped, buffer, params);
+                contentType = "image/webp";
+            } else {
+                res.status = 400;
+                res.set_content("{\"error\": \"Unsupported format\"}", "application/json");
+                return;
+            }
+
+            res.set_header("Content-Type", contentType);
+            res.set_content(reinterpret_cast<const char*>(buffer.data()), buffer.size(), contentType);
+        });
+
+        // Serve static files (viewer)
+        if (!config_.staticFilesDir.empty()) {
+            server_->set_mount_point("/", config_.staticFilesDir);
+        }
+
+        // Health check
+        server_->Get("/health", [](const httplib::Request&, httplib::Response& res) {
+            res.set_content("{\"status\": \"ok\"}", "application/json");
+        });
+
+        // List images
+        server_->Get("/api/images", [this](const httplib::Request&, httplib::Response& res) {
+            std::lock_guard<std::mutex> lock(imagesMutex_);
+            std::ostringstream json;
+            json << "{\n  \"images\": [\n";
+            bool first = true;
+            for (const auto& [id, info] : images_) {
+                if (!first) json << ",\n";
+                json << "    {\"id\": \"" << id << "\", \"width\": " << info.width
+                     << ", \"height\": " << info.height << "}";
+                first = false;
+            }
+            json << "\n  ]\n}\n";
+            res.set_content(json.str(), "application/json");
+        });
+    }
+};
+
+IIIFServer::IIIFServer() : impl_(std::make_unique<Impl>()) {}
+
+IIIFServer::IIIFServer(const Config& config) : impl_(std::make_unique<Impl>()) {
+    setConfig(config);
+}
+
+IIIFServer::~IIIFServer() = default;
+
+void IIIFServer::setConfig(const Config& config) {
+    impl_->config_ = config;
+    impl_->cache_ = std::make_unique<TileCache>(config.tileCacheSize);
+}
+
+IIIFServer::Config IIIFServer::getConfig() const {
+    return impl_->config_;
+}
+
+std::string IIIFServer::registerImage(const std::string& imagePath) {
+    ImageInfo info;
+    if (!impl_->loadImageInfo(imagePath, info)) {
+        return "";
+    }
+
+    // Generate ID from filename
+    std::filesystem::path p(imagePath);
+    info.id = p.stem().string();
+
+    // Ensure unique ID
+    std::lock_guard<std::mutex> lock(impl_->imagesMutex_);
+    std::string baseId = info.id;
+    int counter = 1;
+    while (impl_->images_.count(info.id)) {
+        info.id = baseId + "_" + std::to_string(counter++);
+    }
+
+    impl_->images_[info.id] = info;
+
+    std::cout << "Registered image: " << info.id << " (" << info.width << "x"
+              << info.height << ", " << info.numLevels << " levels)" << std::endl;
+
+    return info.id;
+}
+
+bool IIIFServer::unregisterImage(const std::string& imageId) {
+    std::lock_guard<std::mutex> lock(impl_->imagesMutex_);
+    auto it = impl_->images_.find(imageId);
+    if (it == impl_->images_.end()) return false;
+
+    impl_->cache_->clearImage(imageId);
+    impl_->images_.erase(it);
+    return true;
+}
+
+std::vector<std::string> IIIFServer::listImages() const {
+    std::lock_guard<std::mutex> lock(impl_->imagesMutex_);
+    std::vector<std::string> ids;
+    for (const auto& [id, _] : impl_->images_) {
+        ids.push_back(id);
+    }
+    return ids;
+}
+
+void IIIFServer::run() {
+    impl_->setupRoutes();
+    impl_->running_ = true;
+
+    std::cout << "IIIF Server starting on http://" << impl_->config_.host
+              << ":" << impl_->config_.port << impl_->config_.basePath << std::endl;
+
+    impl_->server_->listen(impl_->config_.host, impl_->config_.port);
+    impl_->running_ = false;
+}
+
+void IIIFServer::start() {
+    impl_->setupRoutes();
+    impl_->running_ = true;
+
+    impl_->serverThread_ = std::thread([this]() {
+        std::cout << "IIIF Server starting on http://" << impl_->config_.host
+                  << ":" << impl_->config_.port << impl_->config_.basePath << std::endl;
+        impl_->server_->listen(impl_->config_.host, impl_->config_.port);
+        impl_->running_ = false;
+    });
+}
+
+void IIIFServer::stop() {
+    impl_->stop();
+}
+
+bool IIIFServer::isRunning() const {
+    return impl_->running_;
+}
+
+std::string IIIFServer::getServerUrl() const {
+    return "http://" + impl_->config_.host + ":" + std::to_string(impl_->config_.port);
+}
+
+} // namespace wsi
