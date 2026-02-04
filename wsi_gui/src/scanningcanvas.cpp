@@ -4,6 +4,7 @@
 #include <QWheelEvent>
 #include <QMouseEvent>
 #include <QResizeEvent>
+#include <QKeyEvent>
 #include <cmath>
 
 ScanningCanvas::ScanningCanvas(QWidget* parent)
@@ -19,9 +20,10 @@ ScanningCanvas::ScanningCanvas(QWidget* parent)
     pal.setColor(QPalette::Window, QColor(30, 30, 30));
     setPalette(pal);
 
-    // Setup update throttling timer for smooth 30fps updates
+    // Setup update throttling timer for smooth 60fps updates (Promicra-like)
     updateTimer_ = new QTimer(this);
-    updateTimer_->setInterval(1000 / targetFps_);  // ~33ms for 30fps
+    updateTimer_->setTimerType(Qt::PreciseTimer);  // Precise timing for smoothness
+    updateTimer_->setInterval(1000 / targetFps_);  // ~16ms for 60fps
     connect(updateTimer_, &QTimer::timeout, this, [this]() {
         if (updatePending_) {
             updatePending_ = false;
@@ -60,9 +62,10 @@ void ScanningCanvas::setBackground(const QImage& image, bool autoFit) {
     scheduleUpdate();
 }
 
-void ScanningCanvas::setLiveFrame(const QImage& frame, const QPointF& position) {
+void ScanningCanvas::setLiveFrame(const QImage& frame, const QPointF& position, double previewScale) {
     liveFrame_ = frame;
     liveFramePos_ = position;
+    liveFrameScale_ = previewScale;  // Store scale for correct live frame sizing
 
     // Add to scan path if moved significantly (reduced frequency for performance)
     if (scanPath_.isEmpty() ||
@@ -71,6 +74,27 @@ void ScanningCanvas::setLiveFrame(const QImage& frame, const QPointF& position) 
         // Keep path reasonable size for performance
         if (scanPath_.size() > 500) {  // Reduced max path length
             scanPath_.removeFirst();
+        }
+    }
+
+    // Follow camera mode: auto-pan to keep live frame centered
+    if (followCamera_ && !liveFrame_.isNull()) {
+        // Calculate center of live frame in world coordinates
+        QPointF frameCenter = position + QPointF(
+            (frame.width() * previewScale) / 2.0,
+            (frame.height() * previewScale) / 2.0
+        );
+
+        // Set pan to center the frame on screen
+        pan_ = QPointF(-frameCenter.x(), -frameCenter.y());
+
+        // Maintain fixed zoom so live frame stays at a reasonable size
+        // Target: live frame should be about 60% of window width
+        if (frame.width() > 0) {
+            double targetFrameWidth = width() * 0.6;
+            followZoom_ = targetFrameWidth / (frame.width() * previewScale);
+            followZoom_ = std::max(0.5, std::min(2.0, followZoom_));  // Clamp zoom
+            zoom_ = followZoom_;
         }
     }
 
@@ -189,11 +213,20 @@ void ScanningCanvas::paintEvent(QPaintEvent* event) {
 
     // Draw info text
     painter.setPen(Qt::white);
-    QString info = QString("Zoom: %1%  Position: (%2, %3)")
+    QString followStatus = followCamera_ ? " [Follow ON]" : " [Follow OFF - drag/zoom to disable]";
+    QString info = QString("Zoom: %1%  Position: (%2, %3)%4")
         .arg(zoom_ * 100, 0, 'f', 0)
         .arg(currentPos_.x(), 0, 'f', 0)
-        .arg(currentPos_.y(), 0, 'f', 0);
+        .arg(currentPos_.y(), 0, 'f', 0)
+        .arg(followStatus);
     painter.drawText(10, height() - 10, info);
+
+    // Draw follow mode indicator
+    if (followCamera_) {
+        painter.setPen(QPen(QColor(0, 200, 100), 2));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(2, 2, width() - 4, height() - 4);
+    }
 }
 
 void ScanningCanvas::drawGrid(QPainter& painter) {
@@ -226,7 +259,10 @@ void ScanningCanvas::drawGrid(QPainter& painter) {
 
 void ScanningCanvas::drawLiveFrame(QPainter& painter) {
     QPointF screenPos = worldToScreen(liveFramePos_);
-    QSizeF scaledSize(liveFrame_.width() * zoom_, liveFrame_.height() * zoom_);
+    // Scale live frame by both liveFrameScale_ (preview scale) and zoom_ (view zoom)
+    // This ensures the green box shrinks proportionally when scanning wider areas
+    QSizeF scaledSize(liveFrame_.width() * liveFrameScale_ * zoom_,
+                      liveFrame_.height() * liveFrameScale_ * zoom_);
     QRectF frameRect(screenPos, scaledSize);
 
     // Draw the frame
@@ -353,7 +389,29 @@ void ScanningCanvas::resetView() {
     update();
 }
 
+void ScanningCanvas::setFollowCamera(bool follow) {
+    followCamera_ = follow;
+    if (follow) {
+        // Re-center on current live frame position
+        if (!liveFrame_.isNull()) {
+            QPointF frameCenter = liveFramePos_ + QPointF(
+                (liveFrame_.width() * liveFrameScale_) / 2.0,
+                (liveFrame_.height() * liveFrameScale_) / 2.0
+            );
+            pan_ = QPointF(-frameCenter.x(), -frameCenter.y());
+        }
+    }
+    scheduleUpdate();
+}
+
+void ScanningCanvas::toggleFollowCamera() {
+    setFollowCamera(!followCamera_);
+}
+
 void ScanningCanvas::wheelEvent(QWheelEvent* event) {
+    // Disable follow mode when user manually zooms
+    followCamera_ = false;
+
     double factor = event->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15;
     double oldZoom = zoom_;
     zoom_ *= factor;
@@ -372,6 +430,8 @@ void ScanningCanvas::mousePressEvent(QMouseEvent* event) {
         panning_ = true;
         lastMousePos_ = event->pos();
         setCursor(Qt::ClosedHandCursor);
+        // Disable follow mode when user manually pans
+        followCamera_ = false;
         event->accept();
     }
 }
@@ -397,4 +457,33 @@ void ScanningCanvas::mouseReleaseEvent(QMouseEvent* event) {
 void ScanningCanvas::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     update();
+}
+
+void ScanningCanvas::keyPressEvent(QKeyEvent* event) {
+    switch (event->key()) {
+        case Qt::Key_F:
+            // Toggle follow camera mode
+            toggleFollowCamera();
+            event->accept();
+            break;
+        case Qt::Key_Plus:
+        case Qt::Key_Equal:
+            zoomIn();
+            event->accept();
+            break;
+        case Qt::Key_Minus:
+            zoomOut();
+            event->accept();
+            break;
+        case Qt::Key_Home:
+            fitToWindow();
+            event->accept();
+            break;
+        case Qt::Key_0:
+            resetView();
+            event->accept();
+            break;
+        default:
+            QWidget::keyPressEvent(event);
+    }
 }

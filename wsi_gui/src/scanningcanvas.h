@@ -16,8 +16,9 @@ public:
     // If autoFit is true, automatically fit to window when background changes
     void setBackground(const QImage& image, bool autoFit = false);
 
-    // Set live camera frame and its position
-    void setLiveFrame(const QImage& frame, const QPointF& position);
+    // Set live camera frame, position, and scale factor
+    // previewScale: how much the preview is scaled down (1.0 = no scale, 0.5 = half size)
+    void setLiveFrame(const QImage& frame, const QPointF& position, double previewScale = 1.0);
 
     // Set current scanning position (for indicator)
     void setCurrentPosition(const QPointF& pos);
@@ -36,11 +37,16 @@ public:
     double getZoom() const { return zoom_; }
     QPointF getPan() const { return pan_; }
 
+    // Follow camera mode - keeps live frame centered and at constant size
+    void setFollowCamera(bool follow);
+    bool isFollowingCamera() const { return followCamera_; }
+
 public slots:
     void zoomIn();
     void zoomOut();
     void fitToWindow();
     void resetView();
+    void toggleFollowCamera();  // Toggle follow mode
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -49,6 +55,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
 
 private:
     void drawGrid(QPainter& painter);
@@ -63,6 +70,7 @@ private:
     QImage background_;
     QImage liveFrame_;
     QPointF liveFramePos_;
+    double liveFrameScale_ = 1.0;  // Preview scale for correct live frame sizing
 
     // View state
     double zoom_ = 1.0;
@@ -80,6 +88,10 @@ private:
     int tileWidth_ = 640;
     int tileHeight_ = 480;
 
+    // Follow camera mode (like ToupView)
+    bool followCamera_ = true;  // Default ON - auto-pan to keep live frame visible
+    double followZoom_ = 1.0;   // Fixed zoom level when following
+
     // Colors
     QColor gridColor_{100, 100, 100, 100};
     QColor liveFrameBorder_{0, 200, 100};  // Green border for live frame
@@ -93,5 +105,5 @@ private:
     // Update throttling
     QTimer* updateTimer_ = nullptr;
     bool updatePending_ = false;
-    int targetFps_ = 30;  // Target frame rate for updates
+    int targetFps_ = 60;  // Target 60fps for Promicra-like smoothness
 };

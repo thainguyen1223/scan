@@ -36,6 +36,18 @@ else()
     message(WARNING "AWS SDK not found - Cloud upload will be limited")
 endif()
 
+# ToupTek Camera SDK
+set(TOUPCAM_SDK_DIR "${CMAKE_SOURCE_DIR}/libs/toupcam")
+if(EXISTS "${TOUPCAM_SDK_DIR}/include/toupcam.h")
+    message(STATUS "ToupTek SDK found - ToupCam support enabled")
+    set(TOUPCAM_FOUND TRUE)
+    # Note: HAVE_TOUPCAM is added via target_compile_definitions below (PUBLIC)
+    # This ensures dependent targets (like wsi_gui) also get the definition
+else()
+    message(WARNING "ToupTek SDK not found - ToupCam support disabled")
+    set(TOUPCAM_FOUND FALSE)
+endif()
+
 # Find libcurl for fallback HTTP upload
 find_package(CURL REQUIRED)
 if(CURL_FOUND)
@@ -48,7 +60,7 @@ endif()
 # Find OpenSSL for crypto operations
 find_package(OpenSSL REQUIRED)
 
-add_library(wsi_core
+set(WSI_CORE_SOURCES
     src/camera_acquisition.cpp
     src/preprocess.cpp
     src/feature_extraction.cpp
@@ -63,7 +75,21 @@ add_library(wsi_core
     src/grbl_stage.cpp
 )
 
+# Add ToupCam source if SDK is available
+if(TOUPCAM_FOUND)
+    list(APPEND WSI_CORE_SOURCES src/toupcam_acquisition.cpp)
+endif()
+
+add_library(wsi_core ${WSI_CORE_SOURCES})
+
 target_include_directories(wsi_core PUBLIC include)
+
+# Add ToupCam include directory and compile definition
+if(TOUPCAM_FOUND)
+    target_include_directories(wsi_core PUBLIC "${TOUPCAM_SDK_DIR}/include")
+    # Use PUBLIC so that dependent targets (wsi_gui) also get HAVE_TOUPCAM defined
+    target_compile_definitions(wsi_core PUBLIC HAVE_TOUPCAM)
+endif()
 
 target_link_libraries(wsi_core PUBLIC
     ${OpenCV_LIBS}
@@ -82,6 +108,11 @@ endif()
 # Link AWS SDK if available
 if(AWSSDK_FOUND)
     target_link_libraries(wsi_core PUBLIC ${AWSSDK_LINK_LIBRARIES})
+endif()
+
+# Link ToupCam SDK if available
+if(TOUPCAM_FOUND)
+    target_link_libraries(wsi_core PUBLIC "${TOUPCAM_SDK_DIR}/lib/toupcam.lib")
 endif()
 
 # Export a C API header

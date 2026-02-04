@@ -5,6 +5,10 @@
 #include <mutex>
 #include <iostream>
 
+#ifdef HAVE_TOUPCAM
+#include "toupcam_acquisition.h"
+#endif
+
 #ifdef _WIN32
 #include <dshow.h>
 #include <mfapi.h>
@@ -42,6 +46,7 @@ public:
     cv::VideoCapture cap_;
     CameraFormat currentFormat_;
     CameraProperties properties_;
+    CameraBackend backend_ = CameraBackend::DirectShow;
 
     std::atomic<bool> capturing_{false};
     std::thread captureThread_;
@@ -57,6 +62,10 @@ public:
     // Current frame for preview
     cv::Mat currentFrame_;
     std::mutex frameMutex_;
+
+#ifdef HAVE_TOUPCAM
+    std::unique_ptr<ToupCamAcquisition> toupCam_;
+#endif
 
     ~Impl() {
         stopCapture();
@@ -75,6 +84,13 @@ public:
         if (cap_.isOpened()) {
             cap_.release();
         }
+#ifdef HAVE_TOUPCAM
+        if (toupCam_) {
+            toupCam_->close();
+            toupCam_.reset();
+        }
+#endif
+        backend_ = CameraBackend::DirectShow;
     }
 
     void captureLoop() {
@@ -114,6 +130,33 @@ CameraAcquisition::~CameraAcquisition() = default;
 
 std::vector<CameraDevice> CameraAcquisition::enumerateDevices() {
     std::vector<CameraDevice> devices;
+    int globalIndex = 0;
+
+#ifdef HAVE_TOUPCAM
+    // First, enumerate ToupCam devices (priority)
+    auto toupDevices = ToupCamAcquisition::enumerateDevices();
+    for (const auto& td : toupDevices) {
+        CameraDevice device;
+        device.index = globalIndex++;
+        device.name = td.name + " [ToupCam]";
+        device.path = td.id;
+        device.driver = "ToupCam SDK";
+        device.backend = CameraBackend::ToupCam;
+        device.maxWidth = td.maxWidth;
+        device.maxHeight = td.maxHeight;
+        device.numResolutions = td.numResolutions;
+        device.maxSpeedLevel = td.maxSpeedLevel;
+        device.isUSB3 = td.isUSB3;
+        device.isUSB3OverUSB2 = td.isUSB3OverUSB2;
+        devices.push_back(device);
+
+        std::cout << "Found ToupCam: " << device.name
+                  << " (" << device.maxWidth << "x" << device.maxHeight << ")"
+                  << " USB" << (td.isUSB3 ? "3.0" : "2.0")
+                  << (td.isUSB3OverUSB2 ? " [USB2 PORT!]" : "")
+                  << std::endl;
+    }
+#endif
 
 #ifdef _WIN32
     // Use DirectShow to enumerate devices with RAII COM management
@@ -134,7 +177,7 @@ std::vector<CameraDevice> CameraAcquisition::enumerateDevices() {
 
         if (hr == S_OK && enumMoniker != nullptr) {
             IMoniker* moniker = nullptr;
-            int index = 0;
+            int dsIndex = 0;
 
             while (enumMoniker->Next(1, &moniker, nullptr) == S_OK) {
                 IPropertyBag* propBag = nullptr;
@@ -142,8 +185,9 @@ std::vector<CameraDevice> CameraAcquisition::enumerateDevices() {
 
                 if (SUCCEEDED(hr)) {
                     CameraDevice device;
-                    device.index = index;
+                    device.index = globalIndex++;
                     device.driver = "DirectShow";
+                    device.backend = CameraBackend::DirectShow;
 
                     VARIANT varName;
                     VariantInit(&varName);
@@ -173,11 +217,14 @@ std::vector<CameraDevice> CameraAcquisition::enumerateDevices() {
                         VariantClear(&varName);
                     }
 
+                    // Store DirectShow index for opening
+                    device.maxWidth = dsIndex;  // Reuse field to store DS index
+
                     devices.push_back(device);
                     propBag->Release();
+                    dsIndex++;
                 }
                 moniker->Release();
-                index++;
             }
             enumMoniker->Release();
         }
@@ -190,9 +237,11 @@ std::vector<CameraDevice> CameraAcquisition::enumerateDevices() {
         cv::VideoCapture cap(i);
         if (cap.isOpened()) {
             CameraDevice device;
-            device.index = i;
+            device.index = globalIndex++;
             device.name = "Camera " + std::to_string(i);
             device.driver = "OpenCV";
+            device.backend = CameraBackend::DirectShow;
+            device.maxWidth = i;  // Store OpenCV index
             devices.push_back(device);
             cap.release();
         }
@@ -205,7 +254,45 @@ std::vector<CameraDevice> CameraAcquisition::enumerateDevices() {
 std::vector<CameraFormat> CameraAcquisition::getAvailableFormats(int deviceIndex) {
     std::vector<CameraFormat> formats;
 
-    // Common resolutions to test
+    // Find device info to determine backend
+    auto devices = enumerateDevices();
+    CameraDevice targetDevice;
+    bool found = false;
+
+    for (const auto& dev : devices) {
+        if (dev.index == deviceIndex) {
+            targetDevice = dev;
+            found = true;
+            break;
+        }
+    }
+
+    if (!found) return formats;
+
+#ifdef HAVE_TOUPCAM
+    // Get ToupCam resolutions
+    if (targetDevice.backend == CameraBackend::ToupCam) {
+        // Find the ToupCam index
+        int toupIndex = 0;
+        for (const auto& dev : devices) {
+            if (dev.index == deviceIndex) break;
+            if (dev.backend == CameraBackend::ToupCam) toupIndex++;
+        }
+
+        auto resolutions = ToupCamAcquisition::getResolutions(toupIndex);
+        for (size_t i = 0; i < resolutions.size(); ++i) {
+            CameraFormat format;
+            format.width = resolutions[i].width;
+            format.height = resolutions[i].height;
+            format.fps = 30.0;  // ToupCam SDK doesn't expose FPS per resolution
+            format.fourcc = "RGB3";
+            formats.push_back(format);
+        }
+        return formats;
+    }
+#endif
+
+    // DirectShow/OpenCV - Common resolutions to test
     const std::vector<std::pair<int, int>> resolutions = {
         {640, 480}, {800, 600}, {1024, 768}, {1280, 720},
         {1280, 960}, {1920, 1080}, {2048, 1536}, {2592, 1944},
@@ -215,11 +302,13 @@ std::vector<CameraFormat> CameraAcquisition::getAvailableFormats(int deviceIndex
     const std::vector<double> frameRates = {15.0, 24.0, 30.0, 60.0};
     const std::vector<std::string> codecs = {"MJPG", "YUY2"};
 
+    int dsIndex = targetDevice.maxWidth;  // We stored DS index here
+
     cv::VideoCapture cap;
 #ifdef _WIN32
-    cap.open(deviceIndex, cv::CAP_DSHOW);
+    cap.open(dsIndex, cv::CAP_DSHOW);
 #else
-    cap.open(deviceIndex);
+    cap.open(dsIndex);
 #endif
 
     if (!cap.isOpened()) return formats;
@@ -272,14 +361,68 @@ std::vector<CameraFormat> CameraAcquisition::getAvailableFormats(int deviceIndex
 bool CameraAcquisition::open(int deviceIndex) {
     impl_->close();
 
+    // Find device info to determine backend
+    auto devices = enumerateDevices();
+    CameraDevice targetDevice;
+    bool found = false;
+
+    for (const auto& dev : devices) {
+        if (dev.index == deviceIndex) {
+            targetDevice = dev;
+            found = true;
+            break;
+        }
+    }
+
+    if (!found) {
+        std::cerr << "Device index " << deviceIndex << " not found" << std::endl;
+        return false;
+    }
+
+#ifdef HAVE_TOUPCAM
+    // Use ToupCam SDK for ToupCam devices
+    if (targetDevice.backend == CameraBackend::ToupCam) {
+        impl_->toupCam_ = std::make_unique<ToupCamAcquisition>();
+
+        // Find the ToupCam index (ToupCam devices come first in our list)
+        int toupIndex = 0;
+        for (const auto& dev : devices) {
+            if (dev.index == deviceIndex) break;
+            if (dev.backend == CameraBackend::ToupCam) toupIndex++;
+        }
+
+        bool success = impl_->toupCam_->open(toupIndex);
+
+        if (success) {
+            impl_->backend_ = CameraBackend::ToupCam;
+
+            // Get current format from ToupCam
+            auto res = impl_->toupCam_->getCurrentResolution();
+            impl_->currentFormat_.width = res.width;
+            impl_->currentFormat_.height = res.height;
+            impl_->currentFormat_.fps = 30.0;  // ToupCam doesn't report FPS directly
+            impl_->currentFormat_.fourcc = "RGB3";
+
+            std::cout << "ToupCam opened: " << impl_->currentFormat_.width << "x"
+                      << impl_->currentFormat_.height << std::endl;
+        }
+
+        return success;
+    }
+#endif
+
+    // Use DirectShow/OpenCV for standard cameras
+    int dsIndex = targetDevice.maxWidth;  // We stored DS index here
+
 #ifdef _WIN32
-    // Use DirectShow backend on Windows for better control
-    bool success = impl_->cap_.open(deviceIndex, cv::CAP_DSHOW);
+    bool success = impl_->cap_.open(dsIndex, cv::CAP_DSHOW);
 #else
-    bool success = impl_->cap_.open(deviceIndex);
+    bool success = impl_->cap_.open(dsIndex);
 #endif
 
     if (success) {
+        impl_->backend_ = CameraBackend::DirectShow;
+
         // Get current format
         impl_->currentFormat_.width = static_cast<int>(impl_->cap_.get(cv::CAP_PROP_FRAME_WIDTH));
         impl_->currentFormat_.height = static_cast<int>(impl_->cap_.get(cv::CAP_PROP_FRAME_HEIGHT));
@@ -318,10 +461,48 @@ bool CameraAcquisition::open(const std::string& devicePath) {
 }
 
 bool CameraAcquisition::isOpen() const {
+#ifdef HAVE_TOUPCAM
+    if (impl_->backend_ == CameraBackend::ToupCam && impl_->toupCam_) {
+        return impl_->toupCam_->isOpen();
+    }
+#endif
     return impl_->cap_.isOpened();
 }
 
 bool CameraAcquisition::grabFrame(cv::Mat& frame) {
+#ifdef HAVE_TOUPCAM
+    if (impl_->backend_ == CameraBackend::ToupCam && impl_->toupCam_) {
+        bool success = impl_->toupCam_->grabFrame(frame, 100);  // 100ms timeout
+
+        if (success && !frame.empty()) {
+            // Store current frame for preview access
+            {
+                std::lock_guard<std::mutex> lock(impl_->frameMutex_);
+                impl_->currentFrame_ = frame.clone();
+            }
+
+            // Update timing statistics
+            auto now = std::chrono::steady_clock::now();
+            if (impl_->frameCount_ > 0) {
+                auto elapsed = std::chrono::duration<double>(now - impl_->lastFrameTime_).count();
+                // Only update FPS if elapsed time is reasonable (5ms to 1s)
+                // This prevents crazy FPS values from timing glitches
+                if (elapsed > 0.005 && elapsed < 1.0) {
+                    double instantFps = 1.0 / elapsed;
+                    // Clamp instantFps to reasonable range (1-200 FPS)
+                    if (instantFps > 200.0) instantFps = 200.0;
+                    if (instantFps < 1.0) instantFps = 1.0;
+                    impl_->actualFps_ = 0.9 * impl_->actualFps_ + 0.1 * instantFps;
+                }
+            }
+            impl_->lastFrameTime_ = now;
+            impl_->frameCount_++;
+        }
+
+        return success;
+    }
+#endif
+
     if (!impl_->cap_.isOpened()) return false;
 
     bool success = impl_->cap_.read(frame);
@@ -337,9 +518,13 @@ bool CameraAcquisition::grabFrame(cv::Mat& frame) {
         auto now = std::chrono::steady_clock::now();
         if (impl_->frameCount_ > 0) {
             auto elapsed = std::chrono::duration<double>(now - impl_->lastFrameTime_).count();
-            if (elapsed > 0) {
-                // Exponential moving average for FPS
+            // Only update FPS if elapsed time is reasonable (5ms to 1s)
+            // This prevents crazy FPS values from timing glitches
+            if (elapsed > 0.005 && elapsed < 1.0) {
                 double instantFps = 1.0 / elapsed;
+                // Clamp instantFps to reasonable range (1-200 FPS)
+                if (instantFps > 200.0) instantFps = 200.0;
+                if (instantFps < 1.0) instantFps = 1.0;
                 impl_->actualFps_ = 0.9 * impl_->actualFps_ + 0.1 * instantFps;
             }
         }
@@ -511,7 +696,29 @@ bool CameraAcquisition::setFormat(const CameraFormat& format) {
     return success;
 }
 
+bool CameraAcquisition::setResolutionIndex(int resolutionIndex) {
+#ifdef HAVE_TOUPCAM
+    if (impl_->backend_ == CameraBackend::ToupCam && impl_->toupCam_) {
+        bool success = impl_->toupCam_->setResolution(static_cast<unsigned int>(resolutionIndex));
+        if (success) {
+            auto res = impl_->toupCam_->getCurrentResolution();
+            impl_->currentFormat_.width = res.width;
+            impl_->currentFormat_.height = res.height;
+            std::cout << "ToupCam resolution changed to: " << res.width << "x" << res.height << std::endl;
+        }
+        return success;
+    }
+#endif
+    // For DirectShow cameras, this is handled by setFormat
+    return false;
+}
+
 double CameraAcquisition::getActualFps() const {
+#ifdef HAVE_TOUPCAM
+    if (impl_->backend_ == CameraBackend::ToupCam && impl_->toupCam_) {
+        return impl_->toupCam_->getActualFps();
+    }
+#endif
     return impl_->actualFps_;
 }
 
@@ -526,6 +733,19 @@ void CameraAcquisition::close() {
 cv::Mat CameraAcquisition::getCurrentFrame() {
     std::lock_guard<std::mutex> lock(impl_->frameMutex_);
     return impl_->currentFrame_.clone();
+}
+
+void CameraAcquisition::flushFrames() {
+#ifdef HAVE_TOUPCAM
+    if (impl_->backend_ == CameraBackend::ToupCam && impl_->toupCam_) {
+        impl_->toupCam_->flushFrames();
+    }
+#endif
+    // For DirectShow, just clear the current frame
+    {
+        std::lock_guard<std::mutex> lock(impl_->frameMutex_);
+        impl_->currentFrame_ = cv::Mat();
+    }
 }
 
 } // namespace wsi

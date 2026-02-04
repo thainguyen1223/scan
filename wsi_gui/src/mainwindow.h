@@ -57,7 +57,7 @@ private slots:
     void onAcquisitionCompleted();
     void onAcquisitionError(const QString& error);
     void onPreviewUpdated(const QImage& preview);
-    void onLiveFrameUpdated(const QImage& frame, double posX, double posY);
+    void onLiveFrameUpdated(const QImage& frame, double posX, double posY, double scale);
     void onBackgroundUpdated(const QImage& background);
 
     void onStartScan();

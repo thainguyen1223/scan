@@ -38,6 +38,10 @@ if not exist "%GUI_TARGET%\opencv_world4120.dll" (
     copy "C:\Users\Admin\Downloads\opencv\build\bin\opencv_world4120.dll" "%GUI_TARGET%\"
 )
 
+echo Copying ToupCam SDK DLL for GUI...
+set TOUPCAM_LIB=F:\Backup\DELL\ABT\PathoCam\libs\toupcam\lib
+copy "%TOUPCAM_LIB%\toupcam.dll" "%GUI_TARGET%\"
+
 echo.
 echo ========================================
 echo Copying DLLs for Server

@@ -17,6 +17,23 @@ namespace wsi {
 // All tiles are inserted at (CANVAS_OFFSET + globalPosition)
 static const int CANVAS_OFFSET = 50000;
 
+// Helper function to downscale frame for faster processing (high-res camera optimization)
+static cv::Mat downscaleForProcessing(const cv::Mat& frame, int maxWidth, int maxHeight, double& scale) {
+    scale = 1.0;
+    if (frame.cols <= maxWidth && frame.rows <= maxHeight) {
+        return frame;  // No downscaling needed
+    }
+
+    // Calculate scale to fit within max dimensions while preserving aspect ratio
+    double scaleX = static_cast<double>(maxWidth) / frame.cols;
+    double scaleY = static_cast<double>(maxHeight) / frame.rows;
+    scale = std::min(scaleX, scaleY);
+
+    cv::Mat scaled;
+    cv::resize(frame, scaled, cv::Size(), scale, scale, cv::INTER_AREA);
+    return scaled;
+}
+
 ManualStitcher::ManualStitcher(StitchingCanvas* canvas, const ManualStitcherConfig& config)
     : canvas_(canvas), config_(config) {}
 
@@ -58,6 +75,14 @@ void ManualStitcher::reset() {
     // Reset global alignment state
     poseConstraints_.clear();
     lastGlobalAlignmentTile_ = 0;
+
+    // Reset preview cache
+    cachedPreview_ = cv::Mat();
+    cachedPreviewOrigin_ = cv::Point2d(0, 0);
+    cachedPreviewScale_ = 1.0;
+    cachedPreviewMaxSize_ = 0;
+    cachedPreviewTileCount_ = -1;
+    previewDirty_ = true;
 }
 
 cv::Point2d ManualStitcher::getCurrentPosition() const {
@@ -73,47 +98,42 @@ double ManualStitcher::calculateBlurScore(const cv::Mat& frame) const {
         gray = frame;
     }
 
-    // Use central region for faster blur detection
-    int cx = gray.cols / 4;
-    int cy = gray.rows / 4;
-    int w = gray.cols / 2;
-    int h = gray.rows / 2;
+    // Use smaller central region for MUCH faster blur detection
+    int cx = gray.cols / 3;
+    int cy = gray.rows / 3;
+    int w = gray.cols / 3;
+    int h = gray.rows / 3;
     cv::Mat central = gray(cv::Rect(cx, cy, w, h));
 
-    // Calculate Laplacian variance (focus measure)
+    // Downsample for faster processing
+    cv::Mat small;
+    cv::resize(central, small, cv::Size(200, 200), 0, 0, cv::INTER_NEAREST);
+
+    // Simple Laplacian variance - fast and effective
     cv::Mat laplacian;
-    cv::Laplacian(central, laplacian, CV_64F);
+    cv::Laplacian(small, laplacian, CV_16S, 3);
 
     cv::Scalar mean, stddev;
     cv::meanStdDev(laplacian, mean, stddev);
-    double focusScore = stddev[0] * stddev[0];
 
-    // Also check for motion blur using gradient direction variance
-    // Motion blur causes gradients to be aligned in one direction
-    cv::Mat sobelX, sobelY;
-    cv::Sobel(central, sobelX, CV_64F, 1, 0, 3);
-    cv::Sobel(central, sobelY, CV_64F, 0, 1, 3);
-
-    // Calculate gradient magnitudes
-    cv::Mat magnitude;
-    cv::magnitude(sobelX, sobelY, magnitude);
-
-    cv::Scalar magMean, magStd;
-    cv::meanStdDev(magnitude, magMean, magStd);
-
-    // Combined score: high focus + high gradient diversity = sharp image
-    // Low score = blurry (either out of focus or motion blur)
-    double gradientScore = magMean[0] + magStd[0];
-
-    // Return combined score (higher = sharper)
-    return focusScore + gradientScore * 0.5;
+    // Return variance as blur score (higher = sharper)
+    return stddev[0] * stddev[0];
 }
 
 bool ManualStitcher::extractFeaturesFromOverlap(const cv::Mat& frame,
                                                   std::vector<cv::KeyPoint>& keypoints,
                                                   cv::Mat& descriptors,
                                                   bool useSmallRegion) {
-    cv::Mat region = frame;
+    // Convert to grayscale once
+    cv::Mat gray;
+    if (frame.channels() > 1) {
+        cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
+    } else {
+        gray = frame;
+    }
+
+    // Use ORB - MUCH faster than AKAZE (10x speedup)
+    static cv::Ptr<cv::ORB> orb = cv::ORB::create(1500, 1.2f, 8, 31, 0, 2, cv::ORB::HARRIS_SCORE, 31, 20);
 
     // If using small region optimization, extract from edges where overlap is expected
     if (useSmallRegion && config_.useSmallOverlapFirst) {
@@ -131,25 +151,13 @@ bool ManualStitcher::extractFeaturesFromOverlap(const cv::Mat& frame,
         mask(cv::Rect(0, 0, borderW, frame.rows)).setTo(255);
         mask(cv::Rect(frame.cols - borderW, 0, borderW, frame.rows)).setTo(255);
 
-        // Extract with mask
-        FeatureConfig featureConfig;
-        featureConfig.detector = FeatureDetector::AKAZE;
-        featureConfig.maxKeypoints = 1500;
-        featureConfig.minKeypoints = 10;
-
-        cv::Ptr<cv::AKAZE> akaze = cv::AKAZE::create();
-        akaze->detectAndCompute(frame, mask, keypoints, descriptors);
-
+        orb->detectAndCompute(gray, mask, keypoints, descriptors);
         return !keypoints.empty() && !descriptors.empty();
     }
 
     // Full frame extraction
-    FeatureConfig featureConfig;
-    featureConfig.detector = FeatureDetector::AKAZE;
-    featureConfig.maxKeypoints = 2000;
-    featureConfig.minKeypoints = 20;
-
-    return extractFeatures(frame, keypoints, descriptors, featureConfig);
+    orb->detectAndCompute(gray, cv::noArray(), keypoints, descriptors);
+    return !keypoints.empty() && !descriptors.empty();
 }
 
 bool ManualStitcher::estimateTranslation(const std::vector<cv::Point2f>& pts1,
@@ -425,6 +433,9 @@ void ManualStitcher::insertFrame(const cv::Mat& frame) {
 
     // Insert into canvas at level 0 (full resolution)
     canvas_->insertTile(0, frame, insertX, insertY);
+
+    // Mark preview cache as dirty
+    previewDirty_ = true;
 }
 
 StitchResult ManualStitcher::processFrame(const cv::Mat& frame) {
@@ -452,8 +463,17 @@ StitchResult ManualStitcher::processFrame(const cv::Mat& frame) {
         result.exposureCompensation = currentExposureGain_;
     }
 
-    // Check blur (using central region for speed)
-    result.blurScore = calculateBlurScore(processedFrame);
+    // HIGH-RES CAMERA OPTIMIZATION: Downscale for faster feature detection
+    // This is crucial for cameras like ToupCam 9MP (4096×2160)
+    double processingScale = 1.0;
+    cv::Mat processingFrame = processedFrame;
+    if (config_.autoDownscaleForProcessing) {
+        processingFrame = downscaleForProcessing(processedFrame,
+            config_.maxProcessingWidth, config_.maxProcessingHeight, processingScale);
+    }
+
+    // Check blur on processing frame (faster on downscaled)
+    result.blurScore = calculateBlurScore(processingFrame);
     if (result.blurScore < config_.blurThreshold) {
         result.tooBlurry = true;
         if (progressCallback_) progressCallback_(result);
@@ -464,14 +484,14 @@ StitchResult ManualStitcher::processFrame(const cv::Mat& frame) {
     if (!hasFirstFrame_) {
         std::lock_guard<std::mutex> lock(mutex_);
 
-        // Extract and store features (use full frame for first)
-        if (!extractFeaturesFromOverlap(processedFrame, lastKeypoints_, lastDescriptors_, false)) {
+        // Extract and store features from processing frame
+        if (!extractFeaturesFromOverlap(processingFrame, lastKeypoints_, lastDescriptors_, false)) {
             result.matchFailed = true;
             if (progressCallback_) progressCallback_(result);
             return result;
         }
 
-        lastFrame_ = processedFrame.clone();
+        lastFrame_ = processingFrame.clone();  // Store processing-sized frame for matching
         hasFirstFrame_ = true;
 
         // Initialize exposure reference with first frame
@@ -504,13 +524,19 @@ StitchResult ManualStitcher::processFrame(const cv::Mat& frame) {
         return result;
     }
 
-    // Estimate movement from previous frame
+    // Estimate movement from previous frame (using processing frame for speed)
     cv::Point2d offset;
     int matchCount;
     std::vector<cv::KeyPoint> currentKeypoints;
     cv::Mat currentDescriptors;
 
-    bool movementEstimated = estimateMovement(processedFrame, offset, matchCount, currentKeypoints, currentDescriptors);
+    bool movementEstimated = estimateMovement(processingFrame, offset, matchCount, currentKeypoints, currentDescriptors);
+
+    // Scale offset back to original resolution
+    if (processingScale != 1.0 && movementEstimated) {
+        offset.x /= processingScale;
+        offset.y /= processingScale;
+    }
 
     // Check for featureless area
     if (config_.enableFeaturelessHandling && isFeaturelessArea(currentKeypoints)) {
@@ -519,12 +545,18 @@ StitchResult ManualStitcher::processFrame(const cv::Mat& frame) {
 
         // If persistent featureless area, use fallback overlap strategy
         if (consecutiveFeaturelessFrames_ > 3) {
-            // Extract features from larger region
+            // Extract features from larger region using ORB (on processing frame for speed)
             currentKeypoints.clear();
             currentDescriptors = cv::Mat();
 
-            cv::Ptr<cv::AKAZE> akaze = cv::AKAZE::create();
-            akaze->detectAndCompute(processedFrame, cv::noArray(), currentKeypoints, currentDescriptors);
+            cv::Mat gray;
+            if (processingFrame.channels() > 1) {
+                cv::cvtColor(processingFrame, gray, cv::COLOR_BGR2GRAY);
+            } else {
+                gray = processingFrame;
+            }
+            static cv::Ptr<cv::ORB> orbFallback = cv::ORB::create(2000);
+            orbFallback->detectAndCompute(gray, cv::noArray(), currentKeypoints, currentDescriptors);
 
             movementEstimated = !currentKeypoints.empty() && !currentDescriptors.empty();
 
@@ -544,8 +576,9 @@ StitchResult ManualStitcher::processFrame(const cv::Mat& frame) {
                     cv::Point2d translation;
                     std::vector<uchar> inlierMask;
                     if (estimateTranslation(pts1, pts2, translation, inlierMask)) {
-                        offset.x = -translation.x;
-                        offset.y = -translation.y;
+                        // Scale back to original resolution
+                        offset.x = -translation.x / processingScale;
+                        offset.y = -translation.y / processingScale;
                         movementEstimated = true;
                     }
                 }
@@ -557,12 +590,13 @@ StitchResult ManualStitcher::processFrame(const cv::Mat& frame) {
 
     // Handle tracking failure with fallbacks
     if (!movementEstimated) {
-        // Try phase correlation as fallback for featureless areas
+        // Try phase correlation as fallback for featureless areas (on processing frame)
         if (config_.enablePhaseCorrelation && config_.enableFeaturelessHandling) {
             cv::Point2d phaseOffset;
-            if (estimateMovementPhaseCorrelation(processedFrame, phaseOffset)) {
-                // Phase correlation succeeded - use this movement estimate
-                offset = phaseOffset;
+            if (estimateMovementPhaseCorrelation(processingFrame, phaseOffset)) {
+                // Phase correlation succeeded - scale back and use this movement estimate
+                offset.x = phaseOffset.x / processingScale;
+                offset.y = phaseOffset.y / processingScale;
                 movementEstimated = true;
                 matchCount = 0;  // No feature matches, but we have phase correlation
                 result.featurelessArea = true;  // Mark as featureless area handling
@@ -582,12 +616,12 @@ StitchResult ManualStitcher::processFrame(const cv::Mat& frame) {
             result.trackingLost = true;
 
             cv::Point2d newPosition;
-            if (tryRelocalize(processedFrame, currentKeypoints, currentDescriptors, newPosition)) {
+            if (tryRelocalize(processingFrame, currentKeypoints, currentDescriptors, newPosition)) {
                 // Successfully relocalized
                 std::lock_guard<std::mutex> lock(mutex_);
 
                 globalPosition_ = newPosition;
-                lastFrame_ = processedFrame.clone();
+                lastFrame_ = processingFrame.clone();  // Store processing-sized frame
                 lastDescriptors_ = currentDescriptors.clone();
                 lastKeypoints_ = currentKeypoints;
 
@@ -634,7 +668,8 @@ StitchResult ManualStitcher::processFrame(const cv::Mat& frame) {
         std::lock_guard<std::mutex> lock(mutex_);
 
         // Update reference frame ONLY when we actually capture
-        lastFrame_ = processedFrame.clone();
+        // Use processingFrame for matching consistency
+        lastFrame_ = processingFrame.clone();
         lastDescriptors_ = currentDescriptors;
         lastKeypoints_ = currentKeypoints;
 
@@ -661,20 +696,20 @@ StitchResult ManualStitcher::processFrame(const cv::Mat& frame) {
         correctDrift();
     }
 
-    // Store keyframe at intervals
+    // Store keyframe at intervals (use processingFrame for matching)
     if (config_.enableRelocalization && tileCount_ % config_.keyframeInterval == 0) {
-        storeKeyframe(processedFrame, currentKeypoints, currentDescriptors, globalPosition_);
+        storeKeyframe(processingFrame, currentKeypoints, currentDescriptors, globalPosition_);
     }
 
     // Update exposure reference periodically
     if (config_.enableExposureCompensation && tileCount_ % 5 == 0) {
-        updateExposureReference(processedFrame);
+        updateExposureReference(processingFrame);
     }
 
-    // Check for loop closure
+    // Check for loop closure (use processingFrame for matching)
     if (config_.enableGlobalAlignment && !currentDescriptors.empty()) {
         int closedToIdx;
-        if (detectLoopClosure(processedFrame, currentKeypoints, currentDescriptors, closedToIdx)) {
+        if (detectLoopClosure(processingFrame, currentKeypoints, currentDescriptors, closedToIdx)) {
             result.loopClosed = true;
         }
     }
@@ -761,10 +796,47 @@ cv::Mat ManualStitcher::getPreviewWithOrigin(cv::Point2d& previewOrigin, double&
         previewScale = static_cast<double>(maxSize) / std::max(full.cols, full.rows);
         cv::Mat preview;
         cv::resize(full, preview, cv::Size(), previewScale, previewScale, cv::INTER_AREA);
+
+        // Update cache
+        cachedPreview_ = preview.clone();
+        cachedPreviewOrigin_ = previewOrigin;
+        cachedPreviewScale_ = previewScale;
+        cachedPreviewMaxSize_ = maxSize;
+        cachedPreviewTileCount_ = tileCount_;
+        previewDirty_ = false;
+
         return preview;
     }
 
+    // Update cache for non-scaled case
+    cachedPreview_ = full.clone();
+    cachedPreviewOrigin_ = previewOrigin;
+    cachedPreviewScale_ = 1.0;
+    cachedPreviewMaxSize_ = maxSize;
+    cachedPreviewTileCount_ = tileCount_;
+    previewDirty_ = false;
+
     return full;
+}
+
+void ManualStitcher::getPreviewParams(cv::Point2d& previewOrigin, double& previewScale) const {
+    // Return cached params (fast - no image processing!)
+    previewOrigin = cachedPreviewOrigin_;
+    previewScale = cachedPreviewScale_;
+}
+
+cv::Mat ManualStitcher::getCachedPreview(cv::Point2d& previewOrigin, double& previewScale, int maxSize) {
+    // Check if cache is still valid
+    if (!previewDirty_ && cachedPreviewTileCount_ == tileCount_ &&
+        cachedPreviewMaxSize_ == maxSize && !cachedPreview_.empty()) {
+        // Return cached preview
+        previewOrigin = cachedPreviewOrigin_;
+        previewScale = cachedPreviewScale_;
+        return cachedPreview_;
+    }
+
+    // Cache is dirty or maxSize changed, regenerate
+    return getPreviewWithOrigin(previewOrigin, previewScale, maxSize);
 }
 
 cv::Point2d ManualStitcher::globalToPreviewPosition(const cv::Point2d& globalPos, double previewScale) const {
@@ -1017,24 +1089,29 @@ bool ManualStitcher::detectLoopClosure(const cv::Mat& frame,
     // Skip the most recent keyframes (they're sequential, not loop closures)
     int skipRecent = 3;
 
+    int bestKeyframeIdx = -1;
+    int bestInlierCount = 0;
+    cv::Point2d bestTranslation;
+
     for (int i = static_cast<int>(keyframes_.size()) - 1 - skipRecent; i >= 0; --i) {
         const Keyframe& kf = keyframes_[i];
 
         // Check if we're close enough to this keyframe for potential loop closure
+        // OR if aggressive relocalization is enabled, check ALL keyframes
         double dist = std::sqrt(
             std::pow(globalPosition_.x - kf.position.x, 2) +
             std::pow(globalPosition_.y - kf.position.y, 2)
         );
 
-        if (dist > config_.loopClosureThreshold) {
+        if (!config_.aggressiveRelocalization && dist > config_.loopClosureThreshold) {
             continue;  // Too far for loop closure
         }
 
         if (kf.descriptors.empty()) continue;
 
-        // Match features
+        // Match features with slightly relaxed ratio for better recall
         std::vector<cv::DMatch> matches = matchFeaturesWithRatioTest(
-            kf.descriptors, descriptors, 0.7f);
+            kf.descriptors, descriptors, 0.75f);
 
         if (static_cast<int>(matches.size()) >= config_.minLoopClosureMatches) {
             // Verify with geometric consistency
@@ -1048,21 +1125,33 @@ bool ManualStitcher::detectLoopClosure(const cv::Mat& frame,
             std::vector<uchar> inlierMask;
             if (estimateTranslation(pts1, pts2, translation, inlierMask)) {
                 int inlierCount = cv::countNonZero(inlierMask);
-                if (inlierCount >= config_.minLoopClosureMatches / 2) {
-                    closedToKeyframe = i;
-
-                    // Store the constraint
-                    PoseConstraint constraint;
-                    constraint.fromIdx = kf.tileIndex;
-                    constraint.toIdx = tileCount_;
-                    constraint.translation = cv::Point2d(-translation.x, -translation.y);
-                    constraint.weight = static_cast<double>(inlierCount);
-                    poseConstraints_.push_back(constraint);
-
-                    return true;
+                // Keep the best match (most inliers)
+                if (inlierCount >= config_.minLoopClosureMatches / 2 && inlierCount > bestInlierCount) {
+                    bestKeyframeIdx = i;
+                    bestInlierCount = inlierCount;
+                    bestTranslation = translation;
                 }
             }
         }
+    }
+
+    // If we found a good match, use it
+    if (bestKeyframeIdx >= 0) {
+        closedToKeyframe = bestKeyframeIdx;
+        const Keyframe& kf = keyframes_[bestKeyframeIdx];
+
+        // Store the constraint
+        PoseConstraint constraint;
+        constraint.fromIdx = kf.tileIndex;
+        constraint.toIdx = tileCount_;
+        constraint.translation = cv::Point2d(-bestTranslation.x, -bestTranslation.y);
+        constraint.weight = static_cast<double>(bestInlierCount);
+        poseConstraints_.push_back(constraint);
+
+        std::cout << "Loop closure detected! Matched keyframe " << bestKeyframeIdx
+                  << " with " << bestInlierCount << " inliers" << std::endl;
+
+        return true;
     }
 
     return false;

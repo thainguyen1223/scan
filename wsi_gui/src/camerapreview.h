@@ -5,7 +5,10 @@
 #include <QComboBox>
 #include <QPushButton>
 #include <QTimer>
+#include <QFutureWatcher>
 #include <opencv2/opencv.hpp>
+#include <vector>
+#include <camera_acquisition.h>  // For CameraDevice struct
 
 namespace wsi {
     class CameraAcquisition;
@@ -33,10 +36,12 @@ private slots:
     void onDeviceSelected(int index);
     void onResolutionChanged(int index);
     void updatePreview();
+    void onDeviceEnumerationFinished();
 
 private:
     void setupUI();
     void updateDeviceList();
+    void updateDeviceListAsync();
     void updateResolutionList();
     QImage matToQImage(const cv::Mat& mat);
 
@@ -49,9 +54,16 @@ private:
     QPushButton* refreshBtn_;
     QLabel* previewLabel_;
     QLabel* statusLabel_;
+    QLabel* fpsLabel_;       // Show real-time FPS
+    QLabel* usbWarningLabel_; // USB 2.0 warning
 
     // Preview timer
     QTimer* previewTimer_;
 
+    // Async device enumeration
+    QFutureWatcher<std::vector<wsi::CameraDevice>>* deviceWatcher_ = nullptr;
+    std::vector<wsi::CameraDevice> cachedDevices_;  // Cache to avoid re-enumeration
+
     bool isConnected_ = false;
+    bool isEnumerating_ = false;
 };

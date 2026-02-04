@@ -1,11 +1,16 @@
 #include "camerapreview.h"
 #include <camera_acquisition.h>
+#ifdef HAVE_TOUPCAM
+#include <toupcam_acquisition.h>
+#endif
 
+#include <iostream>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGroupBox>
 #include <QImage>
 #include <QPixmap>
+#include <QtConcurrent/QtConcurrent>
 
 CameraPreview::CameraPreview(wsi::CameraAcquisition* camera, QWidget* parent)
     : QWidget(parent)
@@ -16,7 +21,15 @@ CameraPreview::CameraPreview(wsi::CameraAcquisition* camera, QWidget* parent)
     previewTimer_ = new QTimer(this);
     connect(previewTimer_, &QTimer::timeout, this, &CameraPreview::updatePreview);
 
-    updateDeviceList();
+    // Setup async device watcher
+    deviceWatcher_ = new QFutureWatcher<std::vector<wsi::CameraDevice>>(this);
+    connect(deviceWatcher_, &QFutureWatcher<std::vector<wsi::CameraDevice>>::finished,
+            this, &CameraPreview::onDeviceEnumerationFinished);
+
+    // Don't auto-detect cameras on startup - user clicks Refresh when ready
+    deviceCombo_->addItem("Click Refresh to detect cameras");
+    connectBtn_->setEnabled(false);
+    statusLabel_->setText("Status: Click Refresh to scan for cameras");
 }
 
 CameraPreview::~CameraPreview() {
@@ -58,8 +71,21 @@ void CameraPreview::setupUI() {
     previewLabel_->setText("No camera connected");
     previewLayout->addWidget(previewLabel_);
 
+    // Status row with FPS
+    auto* statusRow = new QHBoxLayout();
     statusLabel_ = new QLabel("Status: Disconnected");
-    previewLayout->addWidget(statusLabel_);
+    fpsLabel_ = new QLabel("FPS: --");
+    fpsLabel_->setStyleSheet("color: #4CAF50; font-weight: bold;");
+    statusRow->addWidget(statusLabel_);
+    statusRow->addStretch();
+    statusRow->addWidget(fpsLabel_);
+    previewLayout->addLayout(statusRow);
+
+    // USB warning label (hidden by default)
+    usbWarningLabel_ = new QLabel();
+    usbWarningLabel_->setStyleSheet("color: #FF9800; background-color: #FFF3E0; padding: 5px; border-radius: 3px;");
+    usbWarningLabel_->setVisible(false);
+    previewLayout->addWidget(usbWarningLabel_);
 
     layout->addWidget(previewGroup, 1);
 
@@ -79,18 +105,67 @@ void CameraPreview::setupUI() {
 }
 
 void CameraPreview::updateDeviceList() {
-    deviceCombo_->clear();
+    // Synchronous version - kept for compatibility but prefer async
+    updateDeviceListAsync();
+}
 
-    auto devices = wsi::CameraAcquisition::enumerateDevices();
-    for (const auto& device : devices) {
-        deviceCombo_->addItem(QString::fromStdString(device.name), device.index);
+void CameraPreview::updateDeviceListAsync() {
+    if (isEnumerating_) return;
+
+    isEnumerating_ = true;
+    deviceCombo_->clear();
+    deviceCombo_->addItem("Scanning for cameras...");
+    connectBtn_->setEnabled(false);
+    refreshBtn_->setEnabled(false);
+    statusLabel_->setText("Status: Detecting cameras...");
+
+    // Run enumeration in background thread
+    QFuture<std::vector<wsi::CameraDevice>> future = QtConcurrent::run([]() {
+        return wsi::CameraAcquisition::enumerateDevices();
+    });
+    deviceWatcher_->setFuture(future);
+}
+
+void CameraPreview::onDeviceEnumerationFinished() {
+    isEnumerating_ = false;
+    refreshBtn_->setEnabled(true);
+
+    // Cache the devices to avoid re-enumeration
+    cachedDevices_ = deviceWatcher_->result();
+
+    deviceCombo_->clear();
+    usbWarningLabel_->setVisible(false);
+
+    for (const auto& device : cachedDevices_) {
+        QString displayName = QString::fromStdString(device.name);
+
+        // Add USB info to device name
+        if (device.isUSB3) {
+            if (device.isUSB3OverUSB2) {
+                displayName += " [USB 2.0!]";
+            } else {
+                displayName += " [USB 3.0]";
+            }
+        }
+
+        deviceCombo_->addItem(displayName, device.index);
+
+        // Show warning if USB 3.0 camera on USB 2.0 port
+        if (device.isUSB3OverUSB2) {
+            usbWarningLabel_->setText(QString::fromUtf8(
+                "⚠ Camera USB 3.0 đang kết nối qua cổng USB 2.0!\n"
+                "FPS sẽ bị giới hạn. Hãy cắm vào cổng USB 3.0 (màu xanh) để đạt hiệu suất tối đa."));
+            usbWarningLabel_->setVisible(true);
+        }
     }
 
-    if (devices.empty()) {
+    if (cachedDevices_.empty()) {
         deviceCombo_->addItem("No cameras found");
         connectBtn_->setEnabled(false);
+        statusLabel_->setText("Status: No cameras detected");
     } else {
         connectBtn_->setEnabled(true);
+        statusLabel_->setText("Status: Ready");
         updateResolutionList();
     }
 }
@@ -99,24 +174,69 @@ void CameraPreview::updateResolutionList() {
     resolutionCombo_->clear();
 
     int deviceIndex = deviceCombo_->currentData().toInt();
-    auto formats = wsi::CameraAcquisition::getAvailableFormats(deviceIndex);
 
-    for (const auto& format : formats) {
-        QString text = QString("%1x%2 @ %3fps (%4)")
-            .arg(format.width)
-            .arg(format.height)
-            .arg(format.fps, 0, 'f', 0)
-            .arg(QString::fromStdString(format.fourcc));
-        resolutionCombo_->addItem(text);
+    // Find the device in our cache (no re-enumeration!)
+    const wsi::CameraDevice* targetDevice = nullptr;
+    for (const auto& dev : cachedDevices_) {
+        if (dev.index == deviceIndex) {
+            targetDevice = &dev;
+            break;
+        }
     }
 
-    if (formats.empty()) {
+    if (!targetDevice) {
+        resolutionCombo_->addItem("Default");
+        std::cout << "No device found, using default resolution" << std::endl;
+        return;
+    }
+
+#ifdef HAVE_TOUPCAM
+    // For ToupCam, use cached resolution info
+    if (targetDevice->backend == wsi::CameraBackend::ToupCam) {
+        std::cout << "ToupCam device detected, loading native resolutions..." << std::endl;
+
+        // Get ToupCam index within ToupCam devices
+        int toupIndex = 0;
+        for (const auto& dev : cachedDevices_) {
+            if (dev.index == deviceIndex) break;
+            if (dev.backend == wsi::CameraBackend::ToupCam) toupIndex++;
+        }
+
+        // Get resolutions directly (fast - no device re-enum)
+        auto resolutions = wsi::ToupCamAcquisition::getResolutions(toupIndex);
+        std::cout << "Found " << resolutions.size() << " resolutions for ToupCam:" << std::endl;
+
+        for (size_t i = 0; i < resolutions.size(); ++i) {
+            QString text = QString("%1x%2")
+                .arg(resolutions[i].width)
+                .arg(resolutions[i].height);
+            resolutionCombo_->addItem(text);
+            std::cout << "  [" << i << "] " << resolutions[i].width << "x" << resolutions[i].height << std::endl;
+        }
+
+        // Default select index 1 (lower resolution) for better FPS if available
+        if (resolutions.size() > 1) {
+            resolutionCombo_->setCurrentIndex(1);
+            std::cout << "Auto-selected resolution index 1 for better FPS" << std::endl;
+        }
+    } else
+#endif
+    {
+        // DirectShow or fallback - just show common resolutions
+        std::cout << "DirectShow device, using standard resolutions" << std::endl;
+        resolutionCombo_->addItem("Default (auto)");
+        resolutionCombo_->addItem("640x480");
+        resolutionCombo_->addItem("1280x720");
+        resolutionCombo_->addItem("1920x1080");
+    }
+
+    if (resolutionCombo_->count() == 0) {
         resolutionCombo_->addItem("Default");
     }
 }
 
 void CameraPreview::onRefreshDevices() {
-    updateDeviceList();
+    updateDeviceListAsync();
 }
 
 void CameraPreview::onDeviceSelected(int index) {
@@ -133,12 +253,46 @@ void CameraPreview::onResolutionChanged(int index) {
 
 void CameraPreview::connectCamera() {
     int deviceIndex = deviceCombo_->currentData().toInt();
+    int resolutionIndex = resolutionCombo_->currentIndex();
+
+    // Find device to check backend
+    const wsi::CameraDevice* targetDevice = nullptr;
+    for (const auto& dev : cachedDevices_) {
+        if (dev.index == deviceIndex) {
+            targetDevice = &dev;
+            break;
+        }
+    }
+
+    std::cout << "Connecting to device " << deviceIndex
+              << " with resolution index " << resolutionIndex << std::endl;
 
     if (camera_->open(deviceIndex)) {
+        // Apply selected resolution (works for ToupCam)
+        if (resolutionIndex >= 0) {
+            bool resChanged = camera_->setResolutionIndex(resolutionIndex);
+            std::cout << "Resolution change " << (resChanged ? "succeeded" : "not applicable") << std::endl;
+        }
+
         isConnected_ = true;
         connectBtn_->setText("Disconnect");
-        statusLabel_->setText("Status: Connected");
-        previewTimer_->start(33); // ~30 fps
+
+        // Show current resolution in status (re-read after resolution change)
+        auto format = camera_->getCurrentFormat();
+        QString backendInfo = "";
+#ifdef HAVE_TOUPCAM
+        if (targetDevice && targetDevice->backend == wsi::CameraBackend::ToupCam) {
+            backendInfo = " [ToupCam]";
+        }
+#endif
+        statusLabel_->setText(QString("Connected: %1x%2%3")
+            .arg(format.width)
+            .arg(format.height)
+            .arg(backendInfo));
+
+        std::cout << "Camera connected: " << format.width << "x" << format.height << std::endl;
+
+        previewTimer_->start(16); // ~60 fps polling rate for smoother preview
 
         emit connected();
     } else {
@@ -176,6 +330,19 @@ void CameraPreview::updatePreview() {
         QPixmap pixmap = QPixmap::fromImage(img);
         pixmap = pixmap.scaled(previewLabel_->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
         previewLabel_->setPixmap(pixmap);
+
+        // Update FPS display
+        double fps = camera_->getActualFps();
+        fpsLabel_->setText(QString("FPS: %1").arg(fps, 0, 'f', 1));
+
+        // Color code FPS
+        if (fps >= 25.0) {
+            fpsLabel_->setStyleSheet("color: #4CAF50; font-weight: bold;"); // Green
+        } else if (fps >= 15.0) {
+            fpsLabel_->setStyleSheet("color: #FF9800; font-weight: bold;"); // Orange
+        } else {
+            fpsLabel_->setStyleSheet("color: #F44336; font-weight: bold;"); // Red
+        }
 
         emit frameCaptured();
     }

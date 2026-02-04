@@ -20,6 +20,11 @@ struct ManualStitcherConfig {
     bool useBlending = true;            // Use multiband blending for overlaps
     int overlapPercent = 20;            // Expected overlap percentage
 
+    // High-resolution camera optimization
+    int maxProcessingWidth = 1920;      // Max width for feature detection (downscale if larger)
+    int maxProcessingHeight = 1080;     // Max height for feature detection
+    bool autoDownscaleForProcessing = true;  // Auto-downscale high-res frames for faster processing
+
     // Performance optimizations (based on FRMIS algorithm)
     bool useSmallOverlapFirst = true;   // Extract features from small region first
     double smallOverlapRatio = 0.1;     // Start with 10% of overlap region
@@ -46,8 +51,9 @@ struct ManualStitcherConfig {
     // Global alignment (bundle adjustment)
     bool enableGlobalAlignment = true;       // Enable periodic global optimization
     int globalAlignmentInterval = 20;        // Run global alignment every N tiles
-    double loopClosureThreshold = 50.0;      // Distance to consider loop closure (pixels)
-    int minLoopClosureMatches = 30;          // Minimum matches for loop closure
+    double loopClosureThreshold = 500.0;     // Distance to consider loop closure (pixels) - increased for high-res cameras
+    int minLoopClosureMatches = 20;          // Minimum matches for loop closure - reduced for better detection
+    bool aggressiveRelocalization = true;    // Search all keyframes when returning to scanned area
 };
 
 // Result of processing a frame
@@ -108,6 +114,17 @@ public:
     // Returns preview image and sets previewOrigin to the top-left corner in global coordinates
     // Also sets previewScale to the downsampling factor applied
     cv::Mat getPreviewWithOrigin(cv::Point2d& previewOrigin, double& previewScale, int maxSize = 800) const;
+
+    // Get just the preview parameters without regenerating the preview image (fast!)
+    // Uses cached values from last getPreviewWithOrigin or getCachedPreview call
+    void getPreviewParams(cv::Point2d& previewOrigin, double& previewScale) const;
+
+    // Get cached preview (only regenerates if tiles have been added since last call)
+    // Much faster for real-time display
+    cv::Mat getCachedPreview(cv::Point2d& previewOrigin, double& previewScale, int maxSize = 800);
+
+    // Check if preview needs update (new tiles captured)
+    bool isPreviewDirty() const { return previewDirty_; }
 
     // Convert global position to preview position
     // This adjusts for the canvas offset, preview cropping, and downsampling
@@ -231,6 +248,14 @@ private:
     // Performance stats
     double avgProcessingTime_ = 0.0;
     int processedFrames_ = 0;
+
+    // Preview caching (reduces lag during scanning)
+    mutable cv::Mat cachedPreview_;
+    mutable cv::Point2d cachedPreviewOrigin_{0, 0};
+    mutable double cachedPreviewScale_ = 1.0;
+    mutable int cachedPreviewMaxSize_ = 0;
+    mutable int cachedPreviewTileCount_ = -1;  // Track when cache becomes dirty
+    mutable bool previewDirty_ = true;
 
     // Thread safety
     mutable std::mutex mutex_;

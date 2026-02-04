@@ -11,6 +11,8 @@
 #include <QApplication>
 #include <QImage>
 #include <opencv2/imgproc.hpp>
+#include <iostream>
+#include <chrono>
 
 // StitchWorker implementation
 StitchWorker::StitchWorker(wsi::CameraAcquisition* camera, wsi::ManualStitcher* stitcher)
@@ -22,10 +24,11 @@ void StitchWorker::start() {
     frameSkipCounter_ = 0;
 
     // Create timer for frame processing
-    // Use 50ms interval (~20fps) for better performance with USB2.0 cameras
+    // Use 16ms interval (~60fps) for ultra-smooth preview like Promicra
     timer_ = new QTimer(this);
+    timer_->setTimerType(Qt::PreciseTimer);  // Use precise timing
     connect(timer_, &QTimer::timeout, this, &StitchWorker::processFrame);
-    timer_->start(50);  // ~20 fps - better for USB2.0 bandwidth
+    timer_->start(16);  // ~60 fps for Promicra-like smoothness
 }
 
 void StitchWorker::stop() {
@@ -53,23 +56,30 @@ void StitchWorker::processFrame() {
         processedFrame = calibration_->apply(frame);
     }
 
-    // Convert frame to QImage for live preview (every frame)
-    cv::Mat rgb;
-    cv::cvtColor(processedFrame, rgb, cv::COLOR_BGR2RGB);
-    QImage liveImg(rgb.data, rgb.cols, rgb.rows, rgb.step, QImage::Format_RGB888);
-    QImage liveFrame = liveImg.copy();  // Deep copy
-
     // Process frame through stitcher
     wsi::StitchResult result = stitcher_->processFrame(processedFrame);
 
-    // Transform global position to preview coordinates for display
-    // Use scale=1.0 since we use full resolution preview (no downsampling)
-    cv::Point2d previewPos = stitcher_->globalToPreviewPosition(result.globalPosition, 1.0);
+    frameSkipCounter_++;
 
-    // Emit live frame with preview position (correctly aligned with background)
-    emit liveFrameReady(liveFrame, previewPos.x, previewPos.y);
+    // Get cached preview parameters (FAST - no image generation!)
+    cv::Point2d previewOrigin;
+    double previewScale = 1.0;
+    stitcher_->getPreviewParams(previewOrigin, previewScale);
 
-    // Emit result (still using global position for status display)
+    // Convert live frame to QImage
+    cv::Mat rgb;
+    cv::cvtColor(processedFrame, rgb, cv::COLOR_BGR2RGB);
+    QImage liveImg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
+
+    // Calculate live frame position in preview coordinates
+    // Live frame position = (globalPos - previewOrigin) * previewScale
+    double liveX = (result.globalPosition.x - previewOrigin.x) * previewScale;
+    double liveY = (result.globalPosition.y - previewOrigin.y) * previewScale;
+
+    // Pass previewScale so ScanningCanvas can scale the live frame box correctly
+    emit liveFrameReady(liveImg.copy(), liveX, liveY, previewScale);
+
+    // Always emit result for status updates
     emit resultReady(
         result.captured,
         result.tooBlurry,
@@ -84,19 +94,19 @@ void StitchWorker::processFrame() {
         result.tileCount
     );
 
-    // Update canvas preview (but not every frame to reduce load)
-    frameSkipCounter_++;
-    if (result.captured || frameSkipCounter_ >= 3) {
+    // Update canvas preview when tile is captured OR every 10 frames (less frequent for performance)
+    if (result.captured || frameSkipCounter_ >= 10) {
         frameSkipCounter_ = 0;
 
-        // Use moderate resolution for preview to reduce memory/CPU usage
-        cv::Mat preview = stitcher_->getPreview(4000);  // Max 4000px for smoother performance
+        // Use cached preview (only regenerates when tiles change)
+        cv::Mat preview = stitcher_->getCachedPreview(previewOrigin, previewScale, 1500);
+
         if (!preview.empty()) {
-            // Convert to QImage
             cv::Mat previewRgb;
             cv::cvtColor(preview, previewRgb, cv::COLOR_BGR2RGB);
-            QImage qimg(previewRgb.data, previewRgb.cols, previewRgb.rows, previewRgb.step, QImage::Format_RGB888);
-            emit canvasUpdated(qimg.copy());  // Deep copy for thread safety
+            QImage qimg(previewRgb.data, previewRgb.cols, previewRgb.rows,
+                        static_cast<int>(previewRgb.step), QImage::Format_RGB888);
+            emit canvasUpdated(qimg.copy());
         }
     }
 }
@@ -105,19 +115,19 @@ void StitchWorker::processFrame() {
 AcquisitionPanel::AcquisitionPanel(wsi::CameraAcquisition* camera, wsi::StitchingCanvas* canvas, QWidget* parent)
     : QWidget(parent), camera_(camera), canvas_(canvas)
 {
-    // Create ManualStitcher with optimized config for 5MP USB2.0 cameras
+    // Create ManualStitcher with Promicra-like config for smooth real-time scanning
     wsi::ManualStitcherConfig config;
-    config.blurThreshold = 100.0;        // Balanced threshold for combined blur score
-    config.minMovement = 30.0;           // Lower movement for more overlap (better blending)
-    config.maxMovement = 500.0;          // Allow faster movements
-    config.featureMinMatches = 8;        // Lower threshold + adaptive matching for featureless areas
-    config.ransacThreshold = 3.0;        // Standard RANSAC threshold
-    config.useTranslationOnly = true;    // Translation-only is more stable
-    config.useSmallOverlapFirst = true;  // Faster feature extraction
-    config.smallOverlapRatio = 0.15;     // 15% border region
+    config.blurThreshold = 50.0;         // Lower threshold - more forgiving (Promicra uses fast exposure)
+    config.minMovement = 20.0;           // Lower movement for more overlap (smoother blending)
+    config.maxMovement = 800.0;          // Allow faster movements for quick scanning
+    config.featureMinMatches = 6;        // Lower threshold for faster matching
+    config.ransacThreshold = 5.0;        // More tolerant RANSAC for speed
+    config.useTranslationOnly = true;    // Translation-only is faster and more stable
+    config.useSmallOverlapFirst = true;  // Faster feature extraction from borders only
+    config.smallOverlapRatio = 0.20;     // 20% border region for better overlap detection
     config.enablePhaseCorrelation = true;  // Fallback for featureless areas
     config.enableFeaturelessHandling = true;
-    config.enableExposureCompensation = false;  // Disable - keep original camera brightness
+    config.enableExposureCompensation = false;  // Keep original brightness
     stitcher_ = std::make_unique<wsi::ManualStitcher>(canvas_, config);
 
     // Disable gain compensation in canvas to keep original tile brightness
@@ -138,29 +148,29 @@ void AcquisitionPanel::setupUI() {
     auto* settingsLayout = new QFormLayout(settingsGroup);
 
     blurThreshold_ = new QDoubleSpinBox();
-    blurThreshold_->setRange(10.0, 1000.0);
-    blurThreshold_->setValue(100.0);
-    blurThreshold_->setToolTip("Higher = require sharper images (combined focus + gradient score)");
+    blurThreshold_->setRange(10.0, 500.0);
+    blurThreshold_->setValue(50.0);
+    blurThreshold_->setToolTip("Blur detection threshold (lower = more forgiving, requires fast exposure < 1ms)");
     settingsLayout->addRow("Blur Threshold:", blurThreshold_);
 
     minMovement_ = new QDoubleSpinBox();
-    minMovement_->setRange(10.0, 300.0);
-    minMovement_->setValue(30.0);
+    minMovement_->setRange(5.0, 200.0);
+    minMovement_->setValue(20.0);
     minMovement_->setSuffix(" px");
-    minMovement_->setToolTip("Minimum movement to capture new tile (lower = more overlap for better blending)");
+    minMovement_->setToolTip("Minimum movement to capture new tile (lower = more overlap, smoother blending)");
     settingsLayout->addRow("Min Movement:", minMovement_);
 
     maxMovement_ = new QDoubleSpinBox();
-    maxMovement_->setRange(100.0, 1000.0);
-    maxMovement_->setValue(500.0);
+    maxMovement_->setRange(100.0, 1500.0);
+    maxMovement_->setValue(800.0);
     maxMovement_->setSuffix(" px");
-    maxMovement_->setToolTip("Maximum movement (reject if moving too fast)");
+    maxMovement_->setToolTip("Maximum movement per frame (increase for faster scanning)");
     settingsLayout->addRow("Max Movement:", maxMovement_);
 
     minMatches_ = new QSpinBox();
-    minMatches_->setRange(3, 100);
-    minMatches_->setValue(8);
-    minMatches_->setToolTip("Minimum feature matches (lower = works better with featureless areas)");
+    minMatches_->setRange(3, 50);
+    minMatches_->setValue(6);
+    minMatches_->setToolTip("Minimum feature matches (lower = faster, works with featureless areas)");
     settingsLayout->addRow("Min Matches:", minMatches_);
 
     layout->addWidget(settingsGroup);
@@ -245,6 +255,10 @@ void AcquisitionPanel::startScanning() {
         return;
     }
 
+    // Configure camera for optimal scanning (like Promicra: exposure < 1ms)
+    // This reduces motion blur during manual stage movement
+    configureForScanning();
+
     // Reset stitcher state for fresh scan (important!)
     if (stitcher_) {
         stitcher_->reset();
@@ -253,6 +267,8 @@ void AcquisitionPanel::startScanning() {
     // Clear canvas for new scan
     if (canvas_) {
         canvas_->clear();
+        // Note: ScanningCanvas (Qt widget) has followCamera_ = true by default
+        // This wsi::StitchingCanvas is the core stitching class, not the display widget
     }
 
     // Reset display
@@ -407,10 +423,10 @@ void AcquisitionPanel::onCanvasUpdate(const QImage& preview) {
     }
 }
 
-void AcquisitionPanel::onLiveFrame(const QImage& frame, double posX, double posY) {
+void AcquisitionPanel::onLiveFrame(const QImage& frame, double posX, double posY, double scale) {
     // Forward live frame to MainWindow for scanning canvas
     if (!frame.isNull()) {
-        emit liveFrameUpdated(frame, posX, posY);
+        emit liveFrameUpdated(frame, posX, posY, scale);
     }
 }
 
@@ -419,4 +435,54 @@ void AcquisitionPanel::setCalibration(wsi::FlatFieldCalibration* calibration) {
     if (worker_) {
         worker_->setCalibration(calibration);
     }
+}
+
+void AcquisitionPanel::configureForScanning() {
+    // Configure camera for fast exposure to minimize motion blur
+    // Promicra recommends exposure time <= 1ms for smooth scanning
+
+    std::cout << "=== Scanning Configuration ===" << std::endl;
+
+    // Get current camera format to check resolution
+    if (camera_ && camera_->isOpen()) {
+        // Flush any pending frames to start fresh
+        camera_->flushFrames();
+        std::cout << "  - Flushed pending frames for fresh start" << std::endl;
+
+        auto format = camera_->getCurrentFormat();
+        std::cout << "Current resolution: " << format.width << "x" << format.height << std::endl;
+
+        // For high-res cameras (> 2MP), recommend using a lower resolution
+        if (format.width > 2048 || format.height > 1200) {
+            std::cout << "HIGH-RES CAMERA DETECTED: " << format.width << "x" << format.height << std::endl;
+            std::cout << "  - Processing is optimized with auto-downscaling" << std::endl;
+            std::cout << "  - For best FPS, consider using 2048x1080 or lower" << std::endl;
+        }
+
+        // Try to set fast exposure (1ms = 1000 microseconds)
+        // This requires manual exposure mode
+        camera_->setExposure(-10.0, false);  // -10 log2 ≈ ~1ms exposure
+
+        std::cout << "  - Exposure set to fast mode (~1ms)" << std::endl;
+    }
+
+    // Configure ManualStitcher for high-res camera optimization
+    if (stitcher_) {
+        auto config = stitcher_->getConfig();
+
+        // Enable auto-downscaling for processing (critical for 9MP cameras)
+        config.autoDownscaleForProcessing = true;
+        config.maxProcessingWidth = 1920;   // Process at 1920x1080 for speed
+        config.maxProcessingHeight = 1080;
+
+        stitcher_->setConfig(config);
+        std::cout << "  - Frame processing: downscale to " << config.maxProcessingWidth
+                  << "x" << config.maxProcessingHeight << " for feature detection" << std::endl;
+    }
+
+    std::cout << "For best results like Promicra PRO-SCAN:" << std::endl;
+    std::cout << "  - Exposure time should be <= 1ms" << std::endl;
+    std::cout << "  - Increase illumination brightness" << std::endl;
+    std::cout << "  - Move stage slowly and steadily" << std::endl;
+    std::cout << "===============================" << std::endl;
 }

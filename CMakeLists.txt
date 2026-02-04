@@ -6,7 +6,10 @@ set(Vulkan_INCLUDE_DIR "" CACHE PATH "Vulkan include dir" FORCE)
 set(Vulkan_LIBRARY "" CACHE FILEPATH "Vulkan library" FORCE)
 
 set(CMAKE_CXX_STANDARD 17)
-set(OpenCV_DIR "$ENV{OPENCV_PATH}\\x64\\vc16")
+# Set OpenCV_DIR from environment if not already set via command line
+if(NOT OpenCV_DIR AND DEFINED ENV{OPENCV_PATH})
+    set(OpenCV_DIR "$ENV{OPENCV_PATH}\\x64\\vc16")
+endif()
 # Disable CUDA in OpenCV if present
 set(OpenCV_CUDA OFF CACHE BOOL "Disable OpenCV CUDA" FORCE)
 

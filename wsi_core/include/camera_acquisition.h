@@ -8,12 +8,27 @@
 
 namespace wsi {
 
+// Camera backend type
+enum class CameraBackend {
+    DirectShow,    // Standard UVC cameras via DirectShow/OpenCV
+    ToupCam        // ToupTek cameras via native SDK
+};
+
 // Camera device information
 struct CameraDevice {
     int index;
     std::string name;
-    std::string path;      // Device path (Windows: \\?\usb#vid_...)
+    std::string path;      // Device path (Windows: \\?\usb#vid_...) or ToupCam ID
     std::string driver;    // Backend driver name
+    CameraBackend backend = CameraBackend::DirectShow;
+
+    // ToupCam-specific info
+    int maxWidth = 0;
+    int maxHeight = 0;
+    int numResolutions = 0;
+    int maxSpeedLevel = 0;   // Speed levels for FPS control
+    bool isUSB3 = false;     // True if USB 3.0 camera
+    bool isUSB3OverUSB2 = false;  // USB 3.0 camera on USB 2.0 port (performance warning)
 };
 
 // Camera resolution/format
@@ -109,9 +124,15 @@ public:
     // Set format (may require reopen)
     bool setFormat(const CameraFormat& format);
 
+    // Set resolution by index (for ToupCam - 0=highest, 1=medium, etc.)
+    bool setResolutionIndex(int resolutionIndex);
+
     // Get frame rate statistics
     double getActualFps() const;
     int getDroppedFrames() const;
+
+    // Flush pending frames (useful before starting a scan to get fresh frames)
+    void flushFrames();
 
     // Retrieve the most recent frame (used for preview)
     cv::Mat getCurrentFrame();

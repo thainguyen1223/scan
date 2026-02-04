@@ -34,7 +34,7 @@ signals:
     void completed();
     void error(const QString& message);
     void previewUpdated(const QImage& preview);
-    void liveFrameUpdated(const QImage& frame, double posX, double posY);
+    void liveFrameUpdated(const QImage& frame, double posX, double posY, double scale);
     void backgroundUpdated(const QImage& background);
     void requestFrame();
 
@@ -50,12 +50,13 @@ private slots:
                         double blurScore, double movement, int matchCount,
                         double posX, double posY, int tileCount);
     void onCanvasUpdate(const QImage& preview);
-    void onLiveFrame(const QImage& frame, double posX, double posY);
+    void onLiveFrame(const QImage& frame, double posX, double posY, double scale);
     void updateConfig();
 
 private:
     void setupUI();
     void updateStatusDisplay(const QString& status, const QString& color = "white");
+    void configureForScanning();  // Configure camera for optimal scanning
 
     wsi::CameraAcquisition* camera_;
     wsi::StitchingCanvas* canvas_;
@@ -112,7 +113,7 @@ signals:
                      double blurScore, double movement, int matchCount,
                      double posX, double posY, int tileCount);
     void canvasUpdated(const QImage& preview);
-    void liveFrameReady(const QImage& frame, double posX, double posY);
+    void liveFrameReady(const QImage& frame, double posX, double posY, double scale);
     void finished();
 
 private:

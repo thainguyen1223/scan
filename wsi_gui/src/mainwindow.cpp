@@ -443,10 +443,11 @@ void MainWindow::onPreviewUpdated(const QImage& preview) {
     }
 }
 
-void MainWindow::onLiveFrameUpdated(const QImage& frame, double posX, double posY) {
+void MainWindow::onLiveFrameUpdated(const QImage& frame, double posX, double posY, double scale) {
     // Update scanning canvas with live camera frame
+    // scale is used to make the green box shrink proportionally when scanning wider areas
     if (!frame.isNull()) {
-        scanningCanvas_->setLiveFrame(frame, QPointF(posX, posY));
+        scanningCanvas_->setLiveFrame(frame, QPointF(posX, posY), scale);
         scanningCanvas_->setCurrentPosition(QPointF(posX, posY));
     }
 }

@@ -1,9 +1,9 @@
 # PathoCam - Mô Tả Chi Tiết Kiến Trúc Hệ Thống
 
-> **Version:** 1.0.0
-> **Ngày cập nhật:** 2026-01-12
+> **Version:** 1.1.0
+> **Ngày cập nhật:** 2026-02-03
 > **Ngôn ngữ:** C++17
-> **Framework:** Qt 6.10.1, OpenCV
+> **Framework:** Qt 6.10.1, OpenCV, ToupCam SDK
 
 ---
 
@@ -11,14 +11,22 @@
 
 PathoCam là hệ thống **Manual Whole Slide Imaging (mWSI)** - một phần mềm quét và ghép ảnh vi mô học tự động/bán tự động. Hệ thống cho phép người dùng thu thập các tile hình ảnh từ kính hiển vi, ghép chúng thành ảnh toàn bộ slide (Whole Slide Image), và xuất ra định dạng chuẩn y tế.
 
+### Mục Tiêu:
+- **FREE alternative** cho các hệ thống quét slide thương mại như Promicra PRO-SCAN
+- Hỗ trợ camera từ nhiều hãng khác nhau (ToupCam, CMEX, DirectShow cameras)
+- Quét mượt mà với **Follow Camera Mode** như ToupView
+
 ### Các Tính Năng Chính:
 
 - 📷 **Thu thập ảnh thời gian thực** từ camera kính hiển vi
-- 🧩 **Ghép ảnh tự động** với thuật toán feature matching
+- 🎥 **ToupCam SDK Integration** - Hỗ trợ native camera ToupTek với FPS cao
+- 🧩 **Ghép ảnh tự động** với thuật toán feature matching (ORB)
+- 🔄 **Loop Closure Detection** - Khớp ảnh khi quay lại vùng đã quét
+- 📍 **Follow Camera Mode** - Canvas theo camera như ToupView
 - 🔬 **Điều khiển stage tự động** (GRBL-based DIY stages)
 - 📁 **Xuất ảnh OME-TIFF/SVS** - định dạng chuẩn y tế
 - 🌐 **IIIF Server** - xem ảnh qua web browser (OpenSeadragon)
-- ⚡ **Hiệu chỉnh Flat-field** để cân bằng độ sáng
+- ⚡ **Auto-downscaling** cho camera high-res (9MP+)
 
 ---
 
@@ -28,21 +36,40 @@ PathoCam là hệ thống **Manual Whole Slide Imaging (mWSI)** - một phần m
 PathoCam/
 ├── CMakeLists.txt              # CMake root configuration
 ├── README.md                   # Hướng dẫn build & chạy
+├── SYSTEM_ARCHITECTURE.md      # File này - tài liệu kiến trúc
+├── DEPENDENCIES.md             # Danh sách dependencies
 ├── build.bat                   # Script build nhanh
 ├── build_release.bat           # Script build release
 ├── setup_env.bat               # Thiết lập môi trường
 ├── copy_dlls.bat               # Copy DLLs runtime
-├── run.bat                     # Chạy ứng dụng
 ├── package_release.bat         # Đóng gói release
+│
+├── libs/                       # 📚 EXTERNAL LIBRARIES
+│   └── toupcam/                # ToupCam SDK
+│       ├── include/            # toupcam.h header
+│       └── lib/                # toupcam.lib, toupcam.dll
 │
 ├── wsi_core/                   # 🔧 THƯ VIỆN CORE (C++ library)
 │   ├── include/                # Header files
+│   │   ├── camera_acquisition.h
+│   │   ├── toupcam_acquisition.h   # NEW: ToupCam native support
+│   │   ├── manual_stitcher.h
+│   │   ├── stitching_canvas.h
+│   │   └── ...
 │   ├── src/                    # Implementation files
-│   ├── test/                   # Unit tests
+│   │   ├── camera_acquisition.cpp
+│   │   ├── toupcam_acquisition.cpp # NEW: ToupCam SDK wrapper
+│   │   ├── manual_stitcher.cpp
+│   │   └── ...
 │   └── iiif_server/            # Python IIIF server
 │
 ├── wsi_gui/                    # 🖥️ ỨNG DỤNG GUI (Qt6)
 │   ├── src/                    # GUI source files
+│   │   ├── mainwindow.cpp
+│   │   ├── camerapreview.cpp   # Camera selection & preview
+│   │   ├── scanningcanvas.cpp  # Canvas với Follow Mode
+│   │   ├── acquisitionpanel.cpp
+│   │   └── ...
 │   └── resources/              # Qt resources (.qrc)
 │
 ├── wsi_server/                 # 🌐 IIIF TILE SERVER (C++)
@@ -52,8 +79,7 @@ PathoCam/
 │
 ├── build/                      # Build output (debug)
 ├── build_release/              # Build output (release)
-├── build_tmp/                  # Temporary build
-└── out/                        # Output artifacts
+└── build_tmp/                  # Temporary build
 ```
 
 ---
@@ -67,7 +93,7 @@ graph TB
     subgraph GUI["wsi_gui (Qt6 Desktop)"]
         MW[MainWindow]
         CP[CameraPreview]
-        SC[ScanningCanvas]
+        SC[ScanningCanvas<br/>+ Follow Mode]
         AP[AcquisitionPanel]
         IV[ImageViewer]
         STC[StageControl]
@@ -75,7 +101,8 @@ graph TB
 
     subgraph CORE["wsi_core (C++ Library)"]
         CA[CameraAcquisition]
-        MS[ManualStitcher]
+        TCA[ToupCamAcquisition<br/>NEW: Native SDK]
+        MS[ManualStitcher<br/>+ Loop Closure]
         CANVAS[StitchingCanvas]
         GRBL[GrblStage]
         OME[OmeTiffWriter]
@@ -83,514 +110,290 @@ graph TB
         FE[FeatureExtraction]
         REG[Registration]
         BL[Blending]
-        ROI[RoiProcessor]
-        SCAN[ScanController]
-        LMI[LandingMedImporter]
-        CLOUD[CloudUpload]
     end
 
-    subgraph SERVER["wsi_server (IIIF)"]
-        IIIF[IIIF Tile Server]
-        WEB[Web Viewer]
+    subgraph SDK["External SDKs"]
+        TSDK[ToupCam SDK]
+        DS[DirectShow/WMF]
     end
 
     MW --> CA
     MW --> CANVAS
-    MW --> SCAN
     AP --> MS
     SC --> CANVAS
     CP --> CA
     STC --> GRBL
 
-    CA --> PP
+    CA --> TCA
+    CA --> DS
+    TCA --> TSDK
+
     MS --> FE
     MS --> REG
     MS --> CANVAS
     CANVAS --> BL
     CANVAS --> OME
-    SCAN --> GRBL
-    SCAN --> CA
-
-    OME --> IIIF
-    IIIF --> WEB
 
     style GUI fill:#e1f5fe
     style CORE fill:#fff3e0
-    style SERVER fill:#e8f5e9
+    style SDK fill:#fce4ec
 ```
 
 ---
 
 ## 4. Chi Tiết Module `wsi_core`
 
-Thư viện core chứa tất cả logic xử lý ảnh và điều khiển phần cứng.
+### 4.1 Camera Acquisition Architecture
 
-### 4.1 Danh Sách Module
-
-| File                        | Mô Tả                                   | Kích Thước |
-| --------------------------- | ----------------------------------------- | ------------- |
-| `camera_acquisition.cpp`  | Thu thập frame từ camera                | 17.5 KB       |
-| `manual_stitcher.cpp`     | Ghép ảnh thời gian thực               | 40.9 KB       |
-| `stitching_canvas.cpp`    | Canvas lưu trữ tiles                    | 19.4 KB       |
-| `ome_tiff_writer.cpp`     | Xuất file OME-TIFF/SVS                   | 22.7 KB       |
-| `grbl_stage.cpp`          | Điều khiển stage GRBL                  | 16.4 KB       |
-| `scan_controller.cpp`     | Điều phối quét tự động             | 13.5 KB       |
-| `feature_extraction.cpp`  | Trích xuất features (ORB/SIFT)          | 7.5 KB        |
-| `registration.cpp`        | Đăng ký ảnh (image registration)      | 9.2 KB        |
-| `preprocess.cpp`          | Tiền xử lý (flat-field, white balance) | 10.6 KB       |
-| `blending.cpp`            | Pha trộn tiles (multiband blending)      | 2.1 KB        |
-| `roi_processor.cpp`       | Xử lý ROI (Region of Interest)          | 10.7 KB       |
-| `landingmed_importer.cpp` | Import từ LandingMed scanner             | 12.2 KB       |
-| `cloud_upload.cpp`        | Upload lên cloud (AWS S3/HTTP)           | 3.9 KB        |
-
-### 4.2 Dependencies (CMake)
-
-```cmake
-# Required
-- OpenCV           # Xử lý ảnh
-- TIFF             # Đọc/ghi TIFF
-- OpenSSL          # Crypto operations
-- CURL             # HTTP requests
-- nlohmann_json    # JSON parsing
-
-# Optional
-- Ceres Solver     # Bundle adjustment (global alignment)
-- AWS SDK          # Cloud upload to S3
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    CameraAcquisition                         │
+│  (Unified interface for all camera types)                   │
+├─────────────────────────────────────────────────────────────┤
+│  - enumerateDevices()                                       │
+│  - open(deviceIndex)                                        │
+│  - grabFrame(frame)                                         │
+│  - setResolutionIndex(index)                                │
+│  - flushFrames()           ← NEW: Clear pending frames      │
+│  - getActualFps()                                           │
+└──────────────┬────────────────────────┬─────────────────────┘
+               │                        │
+    ┌──────────▼──────────┐  ┌──────────▼──────────┐
+    │  ToupCamAcquisition │  │  DirectShow/WMF     │
+    │  (Native SDK)       │  │  (OpenCV backend)   │
+    ├─────────────────────┤  ├─────────────────────┤
+    │ - USB 3.0 support   │  │ - Standard UVC      │
+    │ - Hardware speed    │  │ - Webcams           │
+    │ - Low latency       │  │ - MJPEG/YUY2        │
+    │ - Multi-resolution  │  │                     │
+    └─────────────────────┘  └─────────────────────┘
 ```
 
----
-
-### 4.3 Class `CameraAcquisition`
-
-Thu thập frame từ camera sử dụng Windows Media Foundation.
+### 4.2 ToupCam SDK Integration (NEW)
 
 ```cpp
+// File: wsi_core/include/toupcam_acquisition.h
+
 namespace wsi {
 
-struct CameraDevice {
+struct ToupCamDevice {
     int index;
     std::string name;
-    std::string path;      // Device path (\\?\usb#vid_...)
-    std::string driver;
+    std::string id;
+    unsigned int maxWidth, maxHeight;
+    int numResolutions;
+    int maxSpeedLevel;
+    bool isUSB3;           // True if USB 3.0 camera
+    bool isUSB3OverUSB2;   // USB 3.0 camera on USB 2.0 port (warning!)
 };
 
-struct CameraFormat {
-    int width, height;
-    double fps;
-    std::string fourcc;    // "MJPG", "YUY2", "RGB3"
-};
-
-struct CameraProperties {
-    bool autoExposure;
-    double exposure;           // Log2 scale (-6 = 1/64s)
-    bool autoWhiteBalance;
-    double whiteBalance;       // Color temperature (Kelvin)
-    bool autoGain, autoFocus;
-    double gain, focus;
-    double brightness, contrast, saturation;
-};
-
-class CameraAcquisition {
+class ToupCamAcquisition {
 public:
-    static std::vector<CameraDevice> enumerateDevices();
-    static std::vector<CameraFormat> getAvailableFormats(int deviceIndex);
+    static std::vector<ToupCamDevice> enumerateDevices();
+    static std::vector<ToupCamResolution> getResolutions(int deviceIndex);
 
-    bool open(int deviceIndex, const CameraFormat& format);
-    bool grabFrame(cv::Mat& frame, int64_t& timestamp);
-    bool startCapture(FrameCallback callback);
-    void stopCapture();
+    bool open(int deviceIndex);
+    bool setResolution(unsigned int resolutionIndex);
+    bool grabFrame(cv::Mat& frame, int timeoutMs = 100);
 
-    bool setExposure(double value, bool autoMode);
-    bool setWhiteBalance(double kelvin, bool autoMode);
-    CameraFormat getCurrentFormat() const;
+    void flushFrames();           // Clear pending frames
     double getActualFps() const;
+
+    // Speed control
+    bool setSpeedLevel(unsigned short level);
+    unsigned short getMaxSpeedLevel() const;
 };
 
 }
 ```
 
----
-
-### 4.4 Class `ManualStitcher`
-
-Module ghép ảnh thời gian thực với các tính năng:
-
-- **Blur detection** (Laplacian variance threshold)
-- **Movement detection** (optical flow)
-- **Feature matching** (ORB descriptors)
-- **Loop closure** (drift correction)
-- **Global alignment** (bundle adjustment)
+#### ToupCam SDK Optimizations Applied:
 
 ```cpp
-namespace wsi {
+// Trong toupcam_acquisition.cpp::open()
+
+// 1. Maximum speed level
+Toupcam_put_Speed(handle, maxSpeed);
+
+// 2. Multi-threaded processing
+Toupcam_put_Option(handle, TOUPCAM_OPTION_MULTITHREAD, 1);
+
+// 3. Fast demosaic (BILINEAR instead of EA)
+Toupcam_put_Option(handle, TOUPCAM_OPTION_DEMOSAIC, 0);  // 0=BILINEAR
+
+// 4. 8-bit mode for faster transfer
+Toupcam_put_Option(handle, TOUPCAM_OPTION_BITDEPTH, 0);
+
+// 5. Reduced backend buffer for low latency
+Toupcam_put_Option(handle, TOUPCAM_OPTION_BACKEND_DEQUE_LENGTH, 2);
+```
+
+### 4.3 ManualStitcher với Loop Closure (Improved)
+
+```cpp
+// File: wsi_core/include/manual_stitcher.h
 
 struct ManualStitcherConfig {
-    double blurThreshold = 100.0;        // Higher = sharper required
-    double minMovement = 30.0;           // Pixels minimum movement
-    double maxMovement = 300.0;          // Reject if too fast
-    bool enableLoopClosure = true;       // Drift correction
-    int globalAlignmentInterval = 20;    // Run every N tiles
-    double loopClosureThreshold = 50.0;  // Distance in pixels
-    int minLoopClosureMatches = 30;
+    // Basic settings
+    double blurThreshold = 100.0;
+    double minMovement = 30.0;
+    double maxMovement = 300.0;
+    int minMatchCount = 20;
+
+    // High-res camera optimization (NEW)
+    int maxProcessingWidth = 1920;    // Downscale for feature detection
+    int maxProcessingHeight = 1080;
+    bool autoDownscaleForProcessing = true;
+
+    // Loop closure (IMPROVED)
+    bool enableGlobalAlignment = true;
+    double loopClosureThreshold = 500.0;     // Increased from 50 → 500
+    int minLoopClosureMatches = 20;          // Reduced from 30 → 20
+    bool aggressiveRelocalization = true;    // NEW: Search ALL keyframes
 };
-
-struct StitchResult {
-    bool captured;            // Was frame captured?
-    bool tooBlurry;           // Rejected due to blur
-    bool notEnoughMovement;   // Rejected - not moved enough
-    bool tooMuchMovement;     // Rejected - moved too fast
-    double blurScore;         // Laplacian variance score
-    double movementScore;     // Pixels moved
-    int matchCount;           // Feature matches found
-    cv::Point2d offset;       // Translation from previous
-    bool loopClosed;          // Loop closure detected
-    double driftCorrection;   // Drift corrected (pixels)
-};
-
-class ManualStitcher {
-public:
-    ManualStitcher(StitchingCanvas* canvas, const ManualStitcherConfig& config);
-
-    void start();
-    void stop();
-    bool isRunning();
-
-    // Process frame - returns stitch result
-    StitchResult processFrame(const cv::Mat& frame);
-
-    // Force capture current frame regardless of blur/movement
-    StitchResult forceCaptureFrame(const cv::Mat& frame);
-
-    // Get current stitched preview
-    cv::Mat getCurrentPreview(int maxWidth = 800);
-
-    int getTileCount();
-    void setProgressCallback(ProgressCallback cb);
-    void setCanvasUpdateCallback(CanvasUpdateCallback cb);
-};
-
-}
 ```
 
----
+#### Loop Closure Flow:
 
-### 4.5 Class `StitchingCanvas`
-
-Canvas lưu trữ tiles theo pyramid levels với các tính năng blending nâng cao.
-
-```cpp
-namespace wsi {
-
-class StitchingCanvas {
-public:
-    StitchingCanvas(int tileSize = 256);
-
-    // Insert tile at pyramid level
-    void insertTile(int level, const cv::Mat& warpedImg, int offsetX, int offsetY);
-
-    // Get tile (creates empty if not present)
-    cv::Mat getTile(int level, int tileX, int tileY);
-
-    // Export level as single image
-    cv::Mat exportLevel(int level) const;
-
-    // File I/O (.pcam format)
-    bool saveToFile(const std::string& path) const;
-    bool loadFromFile(const std::string& path);
-
-    // Blending settings
-    void setBlendingEnabled(bool enabled);
-    void setBlendWidth(int width);                    // Feather edge width
-    void setGainCompensationEnabled(bool enabled);    // Brightness equalization
-    void setMultiBandBlendingEnabled(bool enabled);   // Seamless transitions
-    void setNumBlendBands(int bands);                 // Pyramid levels (1-6)
-
-    size_t getTileCount() const;
-    bool getBounds(int level, int& minX, int& minY, int& maxX, int& maxY) const;
-};
-
-}
 ```
-
----
-
-### 4.6 Class `GrblStage`
-
-Điều khiển stage DIY sử dụng firmware GRBL (Arduino-based).
-
-```cpp
-namespace wsi {
-
-struct StagePosition {
-    double x, y, z;    // Position in mm
-};
-
-struct StageLimits {
-    double minX, maxX;
-    double minY, maxY;
-    double minZ, maxZ;
-};
-
-class GrblStage : public StageInterface {
-public:
-    GrblStage(const std::string& port, int baudRate = 115200);
-
-    // StageInterface implementation
-    bool initialize();
-    bool isConnected() const;
-    void disconnect();
-
-    bool home();                              // Home all axes
-    bool homeXY();                            // Home X and Y only
-    bool homeZ();                             // Home Z only
-
-    bool moveTo(double x, double y);          // Absolute move
-    bool moveToZ(double z);
-    bool moveTo(const StagePosition& pos);
-
-    bool moveBy(double dx, double dy);        // Relative move
-    bool moveByZ(double dz);
-
-    StagePosition getPosition() const;
-    StageLimits getLimits() const;
-
-    void setSpeed(double speedXY, double speedZ);
-    void setStepsPerMm(double stepsX, double stepsY, double stepsZ);
-    void setAcceleration(double accelXY, double accelZ);
-
-    bool waitForMove(int timeoutMs = 10000);
-    void stop();
-
-    // GRBL-specific
-    bool sendCommand(const std::string& cmd, std::string& response);
-    bool queryStatus();
-    bool isMoving() const;
-};
-
-// Factory function
-std::unique_ptr<StageInterface> createStage(const std::string& type, const std::string& port);
-
-}
-```
-
----
-
-### 4.7 Class `OmeTiffWriter`
-
-Xuất ảnh sang định dạng chuẩn y tế OME-TIFF và SVS (Aperio).
-
-```cpp
-namespace wsi {
-
-struct OmeMetadata {
-    std::string imageName = "WSI Image";
-    std::string imageDescription;
-
-    // Physical dimensions (micrometers)
-    double pixelSizeX = 0.25;   // um per pixel
-    double pixelSizeY = 0.25;
-    double pixelSizeZ = 1.0;
-
-    // Acquisition info
-    std::string instrumentModel = "Manual WSI Scanner";
-    std::string objectiveLens = "40x";
-    double magnification = 40.0;
-    double numericalAperture = 0.95;
-
-    // Channel info
-    std::string channelName = "Brightfield";
-    std::string illuminationType = "Transmitted";
-    std::string acquisitionDate;  // Auto-generated if empty
-};
-
-// Write pyramidal tiled OME-TIFF
-bool writeOmeTiff(const std::string& outputPath,
-                  const StitchingCanvas& canvas,
-                  const OmeMetadata& metadata,
-                  int levels = 4);
-
-// Write SVS (Aperio-compatible, supported by OpenSlide/QuPath)
-bool writeSvs(const std::string& outputPath,
-              const StitchingCanvas& canvas,
-              const OmeMetadata& metadata,
-              int levels = 4,
-              int jpegQuality = 85);
-
-// Generate OME-XML metadata
-std::string generateOmeXml(const OmeMetadata& metadata,
-                           int width, int height, int channels,
-                           int bitsPerSample, int pyramidLevels);
-
-}
+┌─────────────────────────────────────────────────────────────┐
+│                    Frame Processing                          │
+└─────────────────────────────────────────────────────────────┘
+                            │
+                            ▼
+            ┌───────────────────────────┐
+            │  Extract ORB features     │
+            │  (downscaled to 1920x1080)│
+            └───────────────────────────┘
+                            │
+                            ▼
+            ┌───────────────────────────┐
+            │  Match with previous frame│
+            │  → Calculate translation  │
+            └───────────────────────────┘
+                            │
+                            ▼
+            ┌───────────────────────────┐
+            │  detectLoopClosure()      │
+            │  Search ALL keyframes     │  ← aggressiveRelocalization
+            │  if inliers > threshold   │
+            │  → Store constraint       │
+            └───────────────────────────┘
+                            │
+                            ▼
+            ┌───────────────────────────┐
+            │  runGlobalAlignment()     │
+            │  Every 20 tiles           │
+            │  → Adjust all positions   │
+            └───────────────────────────┘
+                            │
+                            ▼
+            ┌───────────────────────────┐
+            │  Insert into canvas       │
+            │  (full resolution)        │
+            └───────────────────────────┘
 ```
 
 ---
 
 ## 5. Chi Tiết Module `wsi_gui`
 
-Ứng dụng GUI desktop sử dụng Qt6.
-
-### 5.1 Danh Sách Components
-
-| File                          | Mô Tả                             |
-| ----------------------------- | ----------------------------------- |
-| `mainwindow.cpp`            | Cửa sổ chính, quản lý layout   |
-| `camerapreview.cpp`         | Hiển thị live preview camera      |
-| `scanningcanvas.cpp`        | Canvas hiển thị tiles đang ghép |
-| `acquisitionpanel.cpp`      | Panel điều khiển thu thập       |
-| `stagecontrol.cpp`          | Điều khiển stage thủ công      |
-| `calibrationdialog.cpp`     | Dialog hiệu chỉnh flat-field      |
-| `exportdialog.cpp`          | Dialog xuất file                   |
-| `settingsdialog.cpp`        | Cài đặt ứng dụng               |
-| `stage_settings_dialog.cpp` | Cấu hình stage GRBL               |
-| `imageviewer.cpp`           | Xem ảnh đã ghép                 |
-
-### 5.2 Qt6 Modules Sử Dụng
-
-```cmake
-Qt6::Core
-Qt6::Gui
-Qt6::Widgets
-Qt6::Multimedia
-Qt6::MultimediaWidgets
-Qt6::OpenGL
-Qt6::OpenGLWidgets
-Qt6::Concurrent
-Qt6::SerialPort    # Optional - for DIY stage
-```
-
-### 5.3 Class `MainWindow`
+### 5.1 ScanningCanvas với Follow Mode (NEW)
 
 ```cpp
-class MainWindow : public QMainWindow {
+// File: wsi_gui/src/scanningcanvas.h
+
+class ScanningCanvas : public QWidget {
     Q_OBJECT
 
 public:
-    explicit MainWindow(QWidget* parent = nullptr);
-    ~MainWindow();
+    // Follow camera mode - like ToupView
+    void setFollowCamera(bool follow);
+    bool isFollowingCamera() const;
 
-private slots:
-    void onNewProject();
-    void onOpenProject();
-    void onSaveProject();
-    void onImportLandingMed();
-    void onExport();
-    void onSettings();
-    void onCalibration();
-
-    void onCameraConnected();
-    void onCameraDisconnected();
-    void onFrameCaptured();
-
-    void onAcquisitionStarted();
-    void onAcquisitionProgress(int current, int total);
-    void onAcquisitionCompleted();
-    void onAcquisitionError(const QString& error);
-
-    void onPreviewUpdated(const QImage& preview);
-    void onLiveFrameUpdated(const QImage& frame, double posX, double posY);
-    void onBackgroundUpdated(const QImage& background);
-
-    void onStartScan();
-    void onStageSettings();
+public slots:
+    void toggleFollowCamera();  // Press 'F' to toggle
 
 private:
-    // Central widgets
-    QStackedWidget* centralStack_;
-    ImageViewer* imageViewer_;
-    ScanningCanvas* scanningCanvas_;
-
-    // Dock widgets
-    QDockWidget* cameraDock_;
-    QDockWidget* stageDock_;
-    QDockWidget* acquisitionDock_;
-
-    // Panels
-    CameraPreview* cameraPreview_;
-    StageControl* stageControl_;
-    AcquisitionPanel* acquisitionPanel_;
-
-    // Core components
-    std::unique_ptr<wsi::CameraAcquisition> camera_;
-    std::unique_ptr<wsi::StitchingCanvas> canvas_;
-    std::unique_ptr<wsi::ScanController> scanController_;
-
-    // Calibration
-    wsi::FlatFieldCalibration calibration_;
-    wsi::StageHardwareConfig stageConfig_;
+    bool followCamera_ = true;   // Default ON
+    double followZoom_ = 1.0;    // Fixed zoom when following
 };
 ```
 
----
+#### Follow Mode Behavior:
 
-## 6. IIIF Server
+| Trạng thái | Behavior |
+|------------|----------|
+| Follow ON | Canvas tự động pan theo live frame, zoom cố định ~60% cửa sổ |
+| Follow OFF | User tự do pan/zoom để xem lại vùng đã quét |
+| Kéo chuột | Tự động TẮT follow mode |
+| Zoom (scroll) | Tự động TẮT follow mode |
+| Nhấn 'F' | Toggle ON/OFF |
 
-Server web để xem ảnh WSI qua browser sử dụng OpenSeadragon.
+#### Keyboard Shortcuts:
 
-### 6.1 Python Server (FastAPI/Uvicorn)
+| Key | Action |
+|-----|--------|
+| **F** | Toggle Follow Camera mode |
+| **+** / **=** | Zoom in |
+| **-** | Zoom out |
+| **Home** | Fit to window |
+| **0** | Reset view |
 
-```bash
-# Chạy server
-cd wsi_core/iiif_server
-uvicorn server:app --host 127.0.0.1 --port 8000
+### 5.2 CameraPreview với ToupCam Support
 
-# Mở browser
-http://localhost:8000
+```cpp
+// File: wsi_gui/src/camerapreview.cpp
+
+void CameraPreview::updateResolutionList() {
+#ifdef HAVE_TOUPCAM
+    if (targetDevice->backend == CameraBackend::ToupCam) {
+        // Load native ToupCam resolutions
+        auto resolutions = ToupCamAcquisition::getResolutions(toupIndex);
+
+        // Example output:
+        //   [0] 4096x2160  (17 fps)
+        //   [1] 2048x1080  (60 fps) ← Auto-selected
+        //   [2] 1024x540   (120 fps)
+
+        // Auto-select index 1 for better FPS
+        if (resolutions.size() > 1) {
+            resolutionCombo_->setCurrentIndex(1);
+        }
+    }
+#endif
+}
 ```
-
-### 6.2 Files
-
-| File           | Mô Tả                                       |
-| -------------- | --------------------------------------------- |
-| `server.py`  | FastAPI server phục vụ IIIF tiles (11.9 KB) |
-| `index.html` | Web viewer với OpenSeadragon (1.1 KB)        |
-
----
-
-## 7. Build System
-
-### 7.1 CMake Options
-
-```cmake
-BUILD_GUI=ON       # Build Qt6 GUI application
-BUILD_SERVER=ON    # Build IIIF tile server
-BUILD_TESTS=ON     # Build test harness
-```
-
-### 7.2 Build Commands
-
-```batch
-# Thiết lập môi trường
-.\setup_env.bat
-
-# Build debug
-.\build.bat
-
-# Build release
-.\build_release.bat
-
-# Chạy ứng dụng
-cd build_tmp\Release
-wsi_gui.exe
-```
-
-### 7.3 Environment Variables
-
-| Variable                 | Mô Tả                       |
-| ------------------------ | ----------------------------- |
-| `QT6_PATH`             | Đường dẫn Qt 6.10.1       |
-| `Qt6_DIR`              | CMake Qt6 config directory    |
-| `OPENCV_PATH`          | Đường dẫn OpenCV build    |
-| `OpenCV_DIR`           | CMake OpenCV config directory |
-| `VCPKG_PATH`           | Đường dẫn vcpkg           |
-| `CMAKE_TOOLCHAIN_FILE` | vcpkg CMake toolchain         |
-| `VULKAN_SDK`           | (Optional) Vulkan SDK path    |
 
 ---
 
-## 8. Workflow Sử Dụng
+## 6. Camera Support Matrix
 
-### 8.1 Quy Trình Quét Bán Tự Động
+### 6.1 Supported Cameras
+
+| Camera | SDK | Resolution | Max FPS | Notes |
+|--------|-----|------------|---------|-------|
+| ToupCam E3ISPM09000KPA | ToupCam SDK | 4096×2160 | 34 fps | **Recommended** |
+| ToupCam E3ISPM09000KPB | ToupCam SDK | 3008×3000 | 40 fps | Square sensor |
+| CMEX DC-5000F | DirectShow | 2592×1944 | 15 fps | USB 2.0 |
+| Generic UVC | DirectShow | Varies | Varies | Any USB camera |
+
+### 6.2 Performance Comparison
+
+| Scenario | CMEX 5MP (USB 2.0) | ToupCam 9MP @ 4K | ToupCam 9MP @ 2K |
+|----------|-------------------|------------------|------------------|
+| Resolution | 2592×1944 | 4096×2160 | 2048×1080 |
+| FPS | ~15 fps | ~17 fps | ~60 fps |
+| Data rate | ~15 MB/frame | ~26 MB/frame | ~6.6 MB/frame |
+| Scan speed | Slow | Very slow | **Fast** |
+
+**Recommendation:** Sử dụng resolution 2K (index 1) cho ToupCam 9MP để đạt 60fps khi quét.
+
+---
+
+## 7. Workflow Sử Dụng
+
+### 7.1 Quy Trình Quét Thủ Công
 
 ```mermaid
 sequenceDiagram
@@ -599,118 +402,268 @@ sequenceDiagram
     participant Camera
     participant Stitcher
     participant Canvas
-    participant Writer
 
-    User->>GUI: Mở camera
+    User->>GUI: 1. Click "Refresh" to detect cameras
+    GUI->>Camera: enumerateDevices()
+    Camera-->>GUI: Device list (ToupCam, DirectShow)
+
+    User->>GUI: 2. Select camera & resolution
+    Note right of GUI: Auto-select 2K for ToupCam
+
+    User->>GUI: 3. Click "Connect"
     GUI->>Camera: open(deviceIndex)
-    Camera-->>GUI: Camera ready
+    GUI->>Camera: setResolutionIndex(1)  # 2K
+    Camera-->>GUI: Connected: 2048x1080 [ToupCam]
 
-    User->>GUI: Bắt đầu quét
-    GUI->>Stitcher: start()
+    User->>GUI: 4. Click "Start Scanning"
+    GUI->>Stitcher: configureForScanning()
+    GUI->>Camera: flushFrames()  # Clear buffer
+    GUI->>Canvas: setFollowCamera(true)
 
-    loop Mỗi frame
+    loop Mỗi frame (60fps)
         Camera->>Stitcher: processFrame(frame)
-        Stitcher->>Stitcher: checkBlur()
-        Stitcher->>Stitcher: checkMovement()
-        Stitcher->>Stitcher: extractFeatures()
-        Stitcher->>Stitcher: matchFeatures()
-        Stitcher->>Canvas: insertTile(level, tile, offset)
+        Stitcher->>Stitcher: Blur check, Movement check
+        Stitcher->>Stitcher: Feature matching
+
+        alt Quay lại vùng đã quét
+            Stitcher->>Stitcher: detectLoopClosure()
+            Stitcher->>Stitcher: runGlobalAlignment()
+        end
+
+        Stitcher->>Canvas: insertTile()
         Stitcher-->>GUI: StitchResult
-        GUI->>GUI: updatePreview()
+
+        GUI->>Canvas: setLiveFrame(frame, position)
+        Note right of Canvas: Follow mode: auto-pan
     end
 
-    User->>GUI: Dừng quét
-    GUI->>Stitcher: stop()
-
-    User->>GUI: Xuất OME-TIFF
-    GUI->>Writer: writeOmeTiff(path, canvas, metadata)
-    Writer-->>GUI: Success
+    User->>GUI: 5. Click "Stop"
+    User->>GUI: 6. Export OME-TIFF
 ```
 
-### 8.2 Quy Trình Quét Tự Động (với Stage)
+### 7.2 Follow Camera Mode Flow
 
-```mermaid
-sequenceDiagram
-    participant User
-    participant GUI
-    participant ScanController
-    participant Stage
-    participant Camera
-    participant Canvas
-
-    User->>GUI: Cấu hình ROI
-    User->>GUI: Bắt đầu Auto-Scan
-
-    GUI->>ScanController: startScan(roi)
-    ScanController->>Stage: home()
-    Stage-->>ScanController: Homed
-
-    loop Mỗi tile trong grid
-        ScanController->>Stage: moveTo(x, y)
-        Stage-->>ScanController: Position reached
-        ScanController->>Camera: grabFrame()
-        Camera-->>ScanController: Frame
-        ScanController->>Canvas: insertTile()
-        ScanController-->>GUI: Progress update
-    end
-
-    ScanController-->>GUI: Scan complete
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    setLiveFrame() called                     │
+└─────────────────────────────────────────────────────────────┘
+                            │
+                            ▼
+            ┌───────────────────────────┐
+            │  followCamera_ == true ?  │
+            └───────────────────────────┘
+                   │           │
+                 Yes          No
+                   │           │
+                   ▼           ▼
+    ┌──────────────────────┐   ┌──────────────────────┐
+    │  Auto-pan canvas to  │   │  Keep current view   │
+    │  center live frame   │   │  (user controls)     │
+    │                      │   │                      │
+    │  zoom_ = 60% window  │   │  User can pan/zoom   │
+    │  pan_ = -frameCenter │   │  to see scanned area │
+    └──────────────────────┘   └──────────────────────┘
+                   │           │
+                   ▼           ▼
+            ┌───────────────────────────┐
+            │  scheduleUpdate()         │
+            │  (throttled 60fps)        │
+            └───────────────────────────┘
 ```
 
 ---
 
-## 9. Định Dạng File
+## 8. Build Instructions
 
-### 9.1 Project File (.pcam)
+### 8.1 Prerequisites
 
-Định dạng binary tự định nghĩa để lưu trạng thái canvas:
+```batch
+# Required
+- Visual Studio 2022 (Desktop development with C++)
+- Qt 6.10.1 (MSVC 2022 64-bit)
+- OpenCV 4.x
+- vcpkg (for dependencies)
 
-- Header: magic number, version, tile count
-- Tile data: level, position, compressed image data
+# Optional
+- ToupCam SDK (libs/toupcam/)
+- Vulkan SDK
+- CUDA Toolkit
+```
 
-### 9.2 Output Formats
+### 8.2 ToupCam SDK Setup
 
-| Format   | Extension     | Mô Tả                              |
-| -------- | ------------- | ------------------------------------ |
-| OME-TIFF | `.ome.tiff` | Chuẩn Open Microscopy Environment   |
-| SVS      | `.svs`      | Aperio format (BigTIFF + JPEG tiles) |
+```batch
+# 1. Download SDK from ToupTek website
+# 2. Extract to libs/toupcam/
+#    Structure:
+#    libs/toupcam/
+#    ├── include/
+#    │   └── toupcam.h
+#    └── lib/
+#        ├── toupcam.lib
+#        └── toupcam.dll
+
+# CMake will auto-detect and enable HAVE_TOUPCAM
+```
+
+### 8.3 Build Commands
+
+```batch
+# Setup environment
+.\setup_env.bat
+
+# Build
+.\build.bat
+
+# Run
+cd build_tmp\Release
+wsi_gui.exe
+```
+
+### 8.4 CMake Configuration
+
+```cmake
+# wsi_core/CMakeLists.txt
+
+# ToupCam SDK detection
+set(TOUPCAM_SDK_DIR "${CMAKE_SOURCE_DIR}/libs/toupcam")
+if(EXISTS "${TOUPCAM_SDK_DIR}/include/toupcam.h")
+    set(TOUPCAM_FOUND TRUE)
+    target_compile_definitions(wsi_core PUBLIC HAVE_TOUPCAM)
+    target_include_directories(wsi_core PUBLIC "${TOUPCAM_SDK_DIR}/include")
+    target_link_libraries(wsi_core PUBLIC "${TOUPCAM_SDK_DIR}/lib/toupcam.lib")
+endif()
+```
 
 ---
 
-## 10. Hardware Requirements
+## 9. Configuration Reference
 
-### 10.1 Camera
+### 9.1 ManualStitcherConfig
 
-- USB camera với resolution ≥ 2MP
-- Hỗ trợ MJPEG hoặc YUY2
-- Ví dụ: Euromex DC-5000F (5MP USB 3.0)
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `blurThreshold` | 100.0 | Higher = sharper required |
+| `minMovement` | 30.0 | Minimum pixels to move |
+| `maxMovement` | 300.0 | Maximum pixels (reject if too fast) |
+| `minMatchCount` | 20 | Minimum feature matches |
+| `maxProcessingWidth` | 1920 | Downscale target for feature detection |
+| `maxProcessingHeight` | 1080 | Downscale target |
+| `autoDownscaleForProcessing` | true | Auto-downscale high-res frames |
+| `enableGlobalAlignment` | true | Enable loop closure |
+| `loopClosureThreshold` | 500.0 | Search radius for loop closure |
+| `minLoopClosureMatches` | 20 | Minimum matches for loop closure |
+| `aggressiveRelocalization` | true | Search ALL keyframes |
 
-### 10.2 Stage (Optional)
+### 9.2 ToupCam SDK Options
 
-- GRBL-compatible CNC controller
-- Arduino Uno/Nano + GRBL firmware 1.1h
-- Stepper motors (NEMA 17 recommended)
-- Serial connection (115200 baud)
-
-### 10.3 Minimum PC Specs
-
-- Windows 10/11 64-bit
-- Intel Core i5 / AMD Ryzen 5 hoặc cao hơn
-- 16 GB RAM (32 GB recommended cho ảnh lớn)
-- GPU với OpenGL 3.3+ support
-- SSD với ≥ 100 GB free space
-
----
-
-## 11. License & Credits
-
-- **OpenCV**: BSD License
-- **Qt6**: LGPL v3 / Commercial
-- **libtiff**: MIT-like License
-- **nlohmann/json**: MIT License
-- **Ceres Solver**: BSD License
-- **OpenSeadragon**: BSD License
+| Option | Value | Description |
+|--------|-------|-------------|
+| `TOUPCAM_OPTION_MULTITHREAD` | 1 | Enable multi-threaded processing |
+| `TOUPCAM_OPTION_DEMOSAIC` | 0 | BILINEAR (fastest) |
+| `TOUPCAM_OPTION_BITDEPTH` | 0 | 8-bit mode |
+| `TOUPCAM_OPTION_BACKEND_DEQUE_LENGTH` | 2 | Low latency buffer |
+| `TOUPCAM_OPTION_FLUSH` | 3 | Flush hardware + software buffers |
 
 ---
 
-_Tài liệu này được tạo tự động từ mã nguồn PathoCam._
+## 10. Troubleshooting
+
+### 10.1 Camera Issues
+
+| Problem | Solution |
+|---------|----------|
+| ToupCam not detected | Check libs/toupcam/ SDK files |
+| Low FPS with ToupCam | Select resolution index 1 (2K) |
+| FPS stuck at ~17 | Camera at 4K, switch to 2K |
+| USB 2.0 warning | Connect to USB 3.0 port (blue) |
+| Resolution dropdown wrong | Rebuild after CMakeLists fix |
+
+### 10.2 Stitching Issues
+
+| Problem | Solution |
+|---------|----------|
+| Images don't align | Move camera slower |
+| Loop closure not working | Move back to scanned area slowly |
+| Lag during scanning | Use 2K resolution |
+| Preview freezing | Check camera connection |
+
+### 10.3 Console Debug Output
+
+```
+# Expected output when connecting ToupCam:
+ToupCam: E3ISPM09000KPA (4096x2160) USB3.0 Speed:2 Res:3
+ToupCam device detected, loading native resolutions...
+Found 3 resolutions for ToupCam:
+  [0] 4096x2160
+  [1] 2048x1080
+  [2] 1024x540
+Auto-selected resolution index 1 for better FPS
+
+# When connecting:
+Connecting to device 0 with resolution index 1
+ToupCam: Set speed level to maximum (2)
+ToupCam: Multi-threaded processing enabled
+ToupCam: Using BILINEAR demosaic (fastest)
+ToupCam: Using 8-bit mode for faster transfer
+ToupCam: Backend buffer reduced for low latency
+ToupCam: Opened camera at 4096x2160
+ToupCam: Resolution changed to 2048x1080
+Resolution change succeeded
+Camera connected: 2048x1080
+
+# When starting scan:
+=== Scanning Configuration ===
+  - Flushed pending frames for fresh start
+Current resolution: 2048x1080
+  - Exposure set to fast mode (~1ms)
+  - Frame processing: downscale to 1920x1080 for feature detection
+
+# When loop closure detected:
+Loop closure detected! Matched keyframe 5 with 45 inliers
+```
+
+---
+
+## 11. References
+
+### 11.1 SDKs & Libraries
+
+| Library | URL | License |
+|---------|-----|---------|
+| ToupCam SDK | https://www.touptek.com/ | Proprietary (free) |
+| OpenCV | https://opencv.org/ | BSD |
+| Qt 6 | https://www.qt.io/ | LGPL v3 |
+| nlohmann/json | https://github.com/nlohmann/json | MIT |
+| Ceres Solver | http://ceres-solver.org/ | BSD |
+
+### 11.2 Related Projects
+
+| Project | Description |
+|---------|-------------|
+| Promicra PRO-SCAN | Commercial manual WSI scanner |
+| ToupView | ToupTek's viewer software |
+| OpenSlide | WSI reading library |
+| QuPath | Digital pathology software |
+
+### 11.3 Standards
+
+| Standard | Description |
+|----------|-------------|
+| OME-TIFF | Open Microscopy Environment TIFF |
+| SVS | Aperio slide format |
+| IIIF | International Image Interoperability Framework |
+
+---
+
+## 12. Version History
+
+| Version | Date | Changes |
+|---------|------|---------|
+| 1.0.0 | 2026-01-12 | Initial release |
+| 1.1.0 | 2026-02-03 | ToupCam SDK, Follow Mode, Loop Closure improvements |
+
+---
+
+_Document generated from PathoCam source code._
+_Last updated: 2026-02-03_
