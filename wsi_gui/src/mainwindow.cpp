@@ -398,6 +398,13 @@ void MainWindow::onAbout() {
 void MainWindow::onCameraConnected() {
     statusLabel_->setText("Camera connected");
     acquisitionPanel_->setEnabled(true);
+
+    // Update scanning canvas tile size based on camera resolution
+    auto format = camera_->getCurrentFormat();
+    if (format.width > 0 && format.height > 0) {
+        scanningCanvas_->setTileSize(format.width, format.height);
+        std::cout << "Set tile size to camera resolution: " << format.width << "x" << format.height << std::endl;
+    }
 }
 
 void MainWindow::onCameraDisconnected() {
@@ -419,6 +426,15 @@ void MainWindow::onAcquisitionStarted() {
     // Switch to scanning canvas view
     centralStack_->setCurrentIndex(1);
     scanningCanvas_->clear();
+
+    // Ensure tile size matches camera resolution
+    auto format = camera_->getCurrentFormat();
+    if (format.width > 0 && format.height > 0) {
+        scanningCanvas_->setTileSize(format.width, format.height);
+    }
+
+    // Enable follow camera mode by default for ToupView-like behavior
+    scanningCanvas_->setFollowCamera(true);
 }
 
 void MainWindow::onAcquisitionProgress(int current, int total) {
@@ -453,9 +469,10 @@ void MainWindow::onLiveFrameUpdated(const QImage& frame, double posX, double pos
 }
 
 void MainWindow::onBackgroundUpdated(const QImage& background) {
-    // Update scanning canvas background with auto-fit for first tile
+    // Update scanning canvas background WITHOUT auto-fit during scanning
+    // This prevents view jumping and keeps background aligned with live frame
     if (!background.isNull()) {
-        scanningCanvas_->setBackground(background, true);  // Auto-fit to show full mosaic
+        scanningCanvas_->setBackground(background, false);  // Don't auto-fit during scanning
     }
 }
 

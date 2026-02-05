@@ -377,17 +377,76 @@ cv::Mat StitchingCanvas::exportLevel(int level) const {
         maxY = std::max(maxY, ty);
     }
     if (minX == INT_MAX) return cv::Mat(); // No tiles
+    
     int width = (maxX - minX + 1) * tileSize_;
     int height = (maxY - minY + 1) * tileSize_;
-    cv::Mat canvas = cv::Mat::zeros(height, width, CV_8UC3);
+    
+    // MEMORY SAFETY: For very large canvases, return downscaled version
+    // This is handled by the caller (getPreviewWithOrigin) which knows the target size
+    // Here we try to allocate full size, if it fails, we return smaller version
+    const long long MAX_PIXELS = 20000LL * 20000LL;  // ~1.2GB for RGB
+    long long totalPixels = static_cast<long long>(width) * height;
+    
+    double exportScale = 1.0;
+    int exportWidth = width;
+    int exportHeight = height;
+    
+    if (totalPixels > MAX_PIXELS) {
+        // Need to downscale to fit in memory
+        exportScale = std::sqrt(static_cast<double>(MAX_PIXELS) / totalPixels);
+        exportWidth = static_cast<int>(width * exportScale);
+        exportHeight = static_cast<int>(height * exportScale);
+    }
+    
+    cv::Mat canvas;
+    try {
+        canvas = cv::Mat::zeros(exportHeight, exportWidth, CV_8UC3);
+    } catch (...) {
+        // Allocation failed, try smaller
+        exportScale *= 0.5;
+        exportWidth = static_cast<int>(width * exportScale);
+        exportHeight = static_cast<int>(height * exportScale);
+        try {
+            canvas = cv::Mat::zeros(exportHeight, exportWidth, CV_8UC3);
+        } catch (...) {
+            return cv::Mat(); // Give up
+        }
+    }
+    
+    if (canvas.empty()) return cv::Mat();
+    
     for (const auto& kv : tiles_) {
         int lvl, tx, ty;
         std::tie(lvl, tx, ty) = kv.first;
         if (lvl != level) continue;
+        
         cv::Mat tile = kv.second;
-        int x = (tx - minX) * tileSize_;
-        int y = (ty - minY) * tileSize_;
-        tile.copyTo(canvas(cv::Rect(x, y, tileSize_, tileSize_)));
+        if (tile.empty()) continue;
+        
+        if (exportScale < 1.0) {
+            // Downscale tile before placing
+            cv::Mat scaledTile;
+            int scaledTileW = static_cast<int>(tileSize_ * exportScale);
+            int scaledTileH = static_cast<int>(tileSize_ * exportScale);
+            if (scaledTileW < 1 || scaledTileH < 1) continue;
+            cv::resize(tile, scaledTile, cv::Size(scaledTileW, scaledTileH), 0, 0, cv::INTER_AREA);
+            
+            int x = static_cast<int>((tx - minX) * tileSize_ * exportScale);
+            int y = static_cast<int>((ty - minY) * tileSize_ * exportScale);
+            
+            // Ensure ROI stays within bounds
+            int copyW = std::min(scaledTileW, exportWidth - x);
+            int copyH = std::min(scaledTileH, exportHeight - y);
+            if (copyW > 0 && copyH > 0 && x >= 0 && y >= 0) {
+                scaledTile(cv::Rect(0, 0, copyW, copyH)).copyTo(
+                    canvas(cv::Rect(x, y, copyW, copyH))
+                );
+            }
+        } else {
+            int x = (tx - minX) * tileSize_;
+            int y = (ty - minY) * tileSize_;
+            tile.copyTo(canvas(cv::Rect(x, y, tileSize_, tileSize_)));
+        }
     }
     return canvas;
 }

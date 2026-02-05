@@ -41,6 +41,7 @@ void ScanningCanvas::clear() {
     liveFramePos_ = QPointF(0, 0);
     cachedMinimapBg_ = QImage();
     minimapDirty_ = true;
+    hasInitialZoom_ = false;  // Reset so next scan starts with fresh zoom
     scheduleUpdate();
 }
 
@@ -77,7 +78,7 @@ void ScanningCanvas::setLiveFrame(const QImage& frame, const QPointF& position, 
         }
     }
 
-    // Follow camera mode: auto-pan to keep live frame centered
+    // Follow camera mode: auto-pan to keep live frame centered, but FIXED zoom
     if (followCamera_ && !liveFrame_.isNull()) {
         // Calculate center of live frame in world coordinates
         QPointF frameCenter = position + QPointF(
@@ -88,14 +89,13 @@ void ScanningCanvas::setLiveFrame(const QImage& frame, const QPointF& position, 
         // Set pan to center the frame on screen
         pan_ = QPointF(-frameCenter.x(), -frameCenter.y());
 
-        // Maintain fixed zoom so live frame stays at a reasonable size
-        // Target: live frame should be about 60% of window width
-        if (frame.width() > 0) {
-            double targetFrameWidth = width() * 0.6;
-            followZoom_ = targetFrameWidth / (frame.width() * previewScale);
-            followZoom_ = std::max(0.5, std::min(2.0, followZoom_));  // Clamp zoom
-            zoom_ = followZoom_;
+        // Keep zoom FIXED at 0.35 (35%) - comfortable default view
+        // User can manually zoom/pan to see other areas using mouse
+        if (!hasInitialZoom_) {
+            zoom_ = 0.35;  // Start at 35% zoom for overview
+            hasInitialZoom_ = true;
         }
+        // Don't change zoom_ after initial setup - keeps view stable like reference software
     }
 
     scheduleUpdate();
@@ -142,16 +142,19 @@ void ScanningCanvas::paintEvent(QPaintEvent* event) {
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
 
-    // Draw background (stitched image)
+    // Draw checkered background (like ToupView) - ALWAYS visible
+    drawCheckerboard(painter);
+
+    // Draw grid FIRST (behind everything)
+    if (showGrid_) {
+        drawGrid(painter);
+    }
+
+    // Draw background (stitched image) on top of grid
     if (!background_.isNull()) {
         QPointF topLeft = worldToScreen(QPointF(0, 0));
         QSizeF scaledSize(background_.width() * zoom_, background_.height() * zoom_);
         painter.drawImage(QRectF(topLeft, scaledSize), background_);
-    }
-
-    // Draw grid
-    if (showGrid_) {
-        drawGrid(painter);
     }
 
     // Draw live camera frame
@@ -159,6 +162,8 @@ void ScanningCanvas::paintEvent(QPaintEvent* event) {
         drawLiveFrame(painter);
     }
 
+    // Scan path disabled per user request
+    /* 
     // Draw scan path (optimized: only draw visible segments)
     if (scanPath_.size() > 1) {
         painter.setPen(QPen(pathColor_, 2));
@@ -205,6 +210,7 @@ void ScanningCanvas::paintEvent(QPaintEvent* event) {
             }
         }
     }
+    */
 
     // Draw minimap
     if (showMinimap_ && !background_.isNull()) {
@@ -229,28 +235,47 @@ void ScanningCanvas::paintEvent(QPaintEvent* event) {
     }
 }
 
+void ScanningCanvas::drawCheckerboard(QPainter& painter) {
+    // Draw checkered background like ToupView/Photoshop transparency grid
+    const int checkSize = 20;  // Size of each check square
+    QColor lightGray(200, 200, 200);
+    QColor darkGray(170, 170, 170);
+
+    for (int y = 0; y < height(); y += checkSize) {
+        for (int x = 0; x < width(); x += checkSize) {
+            bool isLight = ((x / checkSize) + (y / checkSize)) % 2 == 0;
+            painter.fillRect(x, y, checkSize, checkSize, isLight ? lightGray : darkGray);
+        }
+    }
+}
+
 void ScanningCanvas::drawGrid(QPainter& painter) {
-    painter.setPen(QPen(gridColor_, 1));
+    // More visible grid lines (like ToupView)
+    painter.setPen(QPen(QColor(100, 100, 100, 200), 1));
 
     // Calculate visible area in world coordinates
     QPointF topLeftWorld = screenToWorld(QPointF(0, 0));
     QPointF bottomRightWorld = screenToWorld(QPointF(width(), height()));
 
+    // Use actual tile size based on camera resolution
+    int gridW = tileWidth_;
+    int gridH = tileHeight_;
+
     // Calculate grid bounds
-    int startX = static_cast<int>(std::floor(topLeftWorld.x() / tileWidth_)) * tileWidth_;
-    int startY = static_cast<int>(std::floor(topLeftWorld.y() / tileHeight_)) * tileHeight_;
-    int endX = static_cast<int>(std::ceil(bottomRightWorld.x() / tileWidth_)) * tileWidth_;
-    int endY = static_cast<int>(std::ceil(bottomRightWorld.y() / tileHeight_)) * tileHeight_;
+    int startX = static_cast<int>(std::floor(topLeftWorld.x() / gridW)) * gridW;
+    int startY = static_cast<int>(std::floor(topLeftWorld.y() / gridH)) * gridH;
+    int endX = static_cast<int>(std::ceil(bottomRightWorld.x() / gridW)) * gridW;
+    int endY = static_cast<int>(std::ceil(bottomRightWorld.y() / gridH)) * gridH;
 
     // Draw vertical lines
-    for (int x = startX; x <= endX; x += tileWidth_) {
+    for (int x = startX; x <= endX; x += gridW) {
         QPointF top = worldToScreen(QPointF(x, topLeftWorld.y()));
         QPointF bottom = worldToScreen(QPointF(x, bottomRightWorld.y()));
         painter.drawLine(top, bottom);
     }
 
     // Draw horizontal lines
-    for (int y = startY; y <= endY; y += tileHeight_) {
+    for (int y = startY; y <= endY; y += gridH) {
         QPointF left = worldToScreen(QPointF(topLeftWorld.x(), y));
         QPointF right = worldToScreen(QPointF(bottomRightWorld.x(), y));
         painter.drawLine(left, right);
@@ -259,8 +284,9 @@ void ScanningCanvas::drawGrid(QPainter& painter) {
 
 void ScanningCanvas::drawLiveFrame(QPainter& painter) {
     QPointF screenPos = worldToScreen(liveFramePos_);
-    // Scale live frame by both liveFrameScale_ (preview scale) and zoom_ (view zoom)
-    // This ensures the green box shrinks proportionally when scanning wider areas
+    // Use FIXED scale for live frame - don't shrink when scanning wider areas
+    // liveFrame_ was already downscaled by acquisitionpanel, so use liveFrameScale_ to upscale back
+    // But DON'T multiply by previewScale - keep live frame at constant size like ToupView
     QSizeF scaledSize(liveFrame_.width() * liveFrameScale_ * zoom_,
                       liveFrame_.height() * liveFrameScale_ * zoom_);
     QRectF frameRect(screenPos, scaledSize);

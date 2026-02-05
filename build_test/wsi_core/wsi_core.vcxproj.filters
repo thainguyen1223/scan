@@ -1,0 +1,55 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\camera_acquisition.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\preprocess.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\feature_extraction.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\registration.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\stitching_canvas.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\blending.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\ome_tiff_writer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\roi_processor.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\scan_controller.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\manual_stitcher.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\landingmed_importer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\grbl_stage.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\toupcam_acquisition.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\CMakeLists.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <Natvis Include="F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\nlohmann_json.natvis" />
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{05BA5F61-E6DF-301D-AAB0-0EEA99FD83A9}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>

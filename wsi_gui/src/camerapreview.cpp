@@ -53,6 +53,12 @@ void CameraPreview::setupUI() {
     resolutionCombo_ = new QComboBox();
     deviceLayout->addWidget(resolutionCombo_);
 
+    // High FPS mode checkbox
+    highFpsCheck_ = new QCheckBox("High FPS Mode (60fps)");
+    highFpsCheck_->setToolTip("Use lower resolution for higher frame rate (60fps).\nBest for smooth scanning.");
+    highFpsCheck_->setChecked(true);  // Default ON for smooth scanning
+    deviceLayout->addWidget(highFpsCheck_);
+
     auto* btnRow = new QHBoxLayout();
     connectBtn_ = new QPushButton("Connect");
     btnRow->addWidget(connectBtn_);
@@ -102,6 +108,25 @@ void CameraPreview::setupUI() {
             this, &CameraPreview::onDeviceSelected);
     connect(resolutionCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &CameraPreview::onResolutionChanged);
+    connect(highFpsCheck_, &QCheckBox::toggled, this, &CameraPreview::onHighFpsToggled);
+}
+
+void CameraPreview::onHighFpsToggled(bool enabled) {
+    // Auto-select resolution based on FPS mode
+    if (!isConnected_ && resolutionCombo_->count() > 0) {
+        if (enabled) {
+            // Select lowest resolution for highest FPS
+            int lastIndex = resolutionCombo_->count() - 1;
+            if (lastIndex >= 0) {
+                resolutionCombo_->setCurrentIndex(lastIndex);
+                std::cout << "High FPS mode: selected lowest resolution (index " << lastIndex << ")" << std::endl;
+            }
+        } else {
+            // Select highest resolution
+            resolutionCombo_->setCurrentIndex(0);
+            std::cout << "Quality mode: selected highest resolution (index 0)" << std::endl;
+        }
+    }
 }
 
 void CameraPreview::updateDeviceList() {
@@ -214,10 +239,18 @@ void CameraPreview::updateResolutionList() {
             std::cout << "  [" << i << "] " << resolutions[i].width << "x" << resolutions[i].height << std::endl;
         }
 
-        // Default select index 1 (lower resolution) for better FPS if available
-        if (resolutions.size() > 1) {
-            resolutionCombo_->setCurrentIndex(1);
-            std::cout << "Auto-selected resolution index 1 for better FPS" << std::endl;
+        // Auto-select resolution based on High FPS mode checkbox
+        if (highFpsCheck_->isChecked()) {
+            // High FPS mode: select lowest resolution (last index) for 60fps
+            int lastIndex = static_cast<int>(resolutions.size()) - 1;
+            if (lastIndex >= 0) {
+                resolutionCombo_->setCurrentIndex(lastIndex);
+                std::cout << "High FPS mode: selected lowest resolution index " << lastIndex << " for 60fps" << std::endl;
+            }
+        } else {
+            // Quality mode: select highest resolution (index 0)
+            resolutionCombo_->setCurrentIndex(0);
+            std::cout << "Quality mode: selected highest resolution index 0" << std::endl;
         }
     } else
 #endif

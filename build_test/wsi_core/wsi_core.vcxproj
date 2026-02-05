@@ -1,0 +1,344 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <PreferredToolArchitecture>x64</PreferredToolArchitecture>
+  </PropertyGroup>
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="MinSizeRel|x64">
+      <Configuration>MinSizeRel</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="RelWithDebInfo|x64">
+      <Configuration>RelWithDebInfo</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{1561A8EA-A9BA-334E-A2B7-145D90BE333F}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <VcpkgEnabled>false</VcpkgEnabled>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+    <Platform>x64</Platform>
+    <ProjectName>wsi_core</ProjectName>
+    <VCProjectUpgraderObjectName>NoUpgrade</VCProjectUpgraderObjectName>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets">
+    <Import Project="do_not_import_user.props" Condition="exists('do_not_import_user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup>
+    <_ProjectFileVersion>10.0.20506.1</_ProjectFileVersion>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\Debug\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">wsi_core.dir\Debug\</IntDir>
+    <TargetName Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">wsi_core</TargetName>
+    <TargetExt Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">.lib</TargetExt>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='Release|x64'">F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\Release\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='Release|x64'">wsi_core.dir\Release\</IntDir>
+    <TargetName Condition="'$(Configuration)|$(Platform)'=='Release|x64'">wsi_core</TargetName>
+    <TargetExt Condition="'$(Configuration)|$(Platform)'=='Release|x64'">.lib</TargetExt>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\MinSizeRel\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">wsi_core.dir\MinSizeRel\</IntDir>
+    <TargetName Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">wsi_core</TargetName>
+    <TargetExt Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">.lib</TargetExt>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\RelWithDebInfo\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">wsi_core.dir\RelWithDebInfo\</IntDir>
+    <TargetName Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">wsi_core</TargetName>
+    <TargetExt Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">.lib</TargetExt>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>F:\Backup\DELL\ABT\PathoCam\wsi_core\include;F:\Backup\DELL\ABT\PathoCam\libs\toupcam\include;F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>%(AdditionalOptions) /external:I "C:/Users/Admin/Downloads/opencv/build/include" /external:I "C:/Users/Admin/Downloads/vcpkg/installed/x64-windows/include"</AdditionalOptions>
+      <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
+      <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+      <BufferSecurityCheck></BufferSecurityCheck>
+      <CallingConvention></CallingConvention>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
+      <FloatingPointModel></FloatingPointModel>
+      <ForceConformanceInForLoopScope></ForceConformanceInForLoopScope>
+      <InlineFunctionExpansion>Disabled</InlineFunctionExpansion>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <MinimalRebuild></MinimalRebuild>
+      <Optimization>Disabled</Optimization>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <RemoveUnreferencedCodeData></RemoveUnreferencedCodeData>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <RuntimeTypeInfo>true</RuntimeTypeInfo>
+      <SupportJustMyCode></SupportJustMyCode>
+      <TreatWChar_tAsBuiltInType></TreatWChar_tAsBuiltInType>
+      <UseFullPaths>false</UseFullPaths>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;HAVE_TOUPCAM;HAVE_CURL;CMAKE_INTDIR="Debug"</PreprocessorDefinitions>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+      <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_DEBUG;_WINDOWS;HAVE_TOUPCAM;HAVE_CURL;CMAKE_INTDIR=\"Debug\"</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>F:\Backup\DELL\ABT\PathoCam\wsi_core\include;F:\Backup\DELL\ABT\PathoCam\libs\toupcam\include;F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\include;C:\Users\Admin\Downloads\opencv\build\include;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Midl>
+      <AdditionalIncludeDirectories>F:\Backup\DELL\ABT\PathoCam\wsi_core\include;F:\Backup\DELL\ABT\PathoCam\libs\toupcam\include;F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\include;C:\Users\Admin\Downloads\opencv\build\include;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+    <Lib>
+      <AdditionalOptions>%(AdditionalOptions) /machine:x64</AdditionalOptions>
+    </Lib>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>F:\Backup\DELL\ABT\PathoCam\wsi_core\include;F:\Backup\DELL\ABT\PathoCam\libs\toupcam\include;F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>%(AdditionalOptions) /external:I "C:/Users/Admin/Downloads/opencv/build/include" /external:I "C:/Users/Admin/Downloads/vcpkg/installed/x64-windows/include"</AdditionalOptions>
+      <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
+      <BasicRuntimeChecks>Default</BasicRuntimeChecks>
+      <BufferSecurityCheck></BufferSecurityCheck>
+      <CallingConvention></CallingConvention>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
+      <FloatingPointModel></FloatingPointModel>
+      <ForceConformanceInForLoopScope></ForceConformanceInForLoopScope>
+      <InlineFunctionExpansion>AnySuitable</InlineFunctionExpansion>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <MinimalRebuild></MinimalRebuild>
+      <Optimization>MaxSpeed</Optimization>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <RemoveUnreferencedCodeData></RemoveUnreferencedCodeData>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <RuntimeTypeInfo>true</RuntimeTypeInfo>
+      <SupportJustMyCode></SupportJustMyCode>
+      <TreatWChar_tAsBuiltInType></TreatWChar_tAsBuiltInType>
+      <UseFullPaths>false</UseFullPaths>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;HAVE_TOUPCAM;HAVE_CURL;CMAKE_INTDIR="Release"</PreprocessorDefinitions>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+      <DebugInformationFormat>
+      </DebugInformationFormat>
+      <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;HAVE_TOUPCAM;HAVE_CURL;CMAKE_INTDIR=\"Release\"</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>F:\Backup\DELL\ABT\PathoCam\wsi_core\include;F:\Backup\DELL\ABT\PathoCam\libs\toupcam\include;F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\include;C:\Users\Admin\Downloads\opencv\build\include;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Midl>
+      <AdditionalIncludeDirectories>F:\Backup\DELL\ABT\PathoCam\wsi_core\include;F:\Backup\DELL\ABT\PathoCam\libs\toupcam\include;F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\include;C:\Users\Admin\Downloads\opencv\build\include;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+    <Lib>
+      <AdditionalOptions>%(AdditionalOptions) /machine:x64</AdditionalOptions>
+    </Lib>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>F:\Backup\DELL\ABT\PathoCam\wsi_core\include;F:\Backup\DELL\ABT\PathoCam\libs\toupcam\include;F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>%(AdditionalOptions) /external:I "C:/Users/Admin/Downloads/opencv/build/include" /external:I "C:/Users/Admin/Downloads/vcpkg/installed/x64-windows/include"</AdditionalOptions>
+      <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
+      <BasicRuntimeChecks>Default</BasicRuntimeChecks>
+      <BufferSecurityCheck></BufferSecurityCheck>
+      <CallingConvention></CallingConvention>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
+      <FloatingPointModel></FloatingPointModel>
+      <ForceConformanceInForLoopScope></ForceConformanceInForLoopScope>
+      <InlineFunctionExpansion>OnlyExplicitInline</InlineFunctionExpansion>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <MinimalRebuild></MinimalRebuild>
+      <Optimization>MinSpace</Optimization>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <RemoveUnreferencedCodeData></RemoveUnreferencedCodeData>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <RuntimeTypeInfo>true</RuntimeTypeInfo>
+      <SupportJustMyCode></SupportJustMyCode>
+      <TreatWChar_tAsBuiltInType></TreatWChar_tAsBuiltInType>
+      <UseFullPaths>false</UseFullPaths>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;HAVE_TOUPCAM;HAVE_CURL;CMAKE_INTDIR="MinSizeRel"</PreprocessorDefinitions>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+      <DebugInformationFormat>
+      </DebugInformationFormat>
+      <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;HAVE_TOUPCAM;HAVE_CURL;CMAKE_INTDIR=\"MinSizeRel\"</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>F:\Backup\DELL\ABT\PathoCam\wsi_core\include;F:\Backup\DELL\ABT\PathoCam\libs\toupcam\include;F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\include;C:\Users\Admin\Downloads\opencv\build\include;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Midl>
+      <AdditionalIncludeDirectories>F:\Backup\DELL\ABT\PathoCam\wsi_core\include;F:\Backup\DELL\ABT\PathoCam\libs\toupcam\include;F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\include;C:\Users\Admin\Downloads\opencv\build\include;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+    <Lib>
+      <AdditionalOptions>%(AdditionalOptions) /machine:x64</AdditionalOptions>
+    </Lib>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>F:\Backup\DELL\ABT\PathoCam\wsi_core\include;F:\Backup\DELL\ABT\PathoCam\libs\toupcam\include;F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>%(AdditionalOptions) /external:I "C:/Users/Admin/Downloads/opencv/build/include" /external:I "C:/Users/Admin/Downloads/vcpkg/installed/x64-windows/include"</AdditionalOptions>
+      <AssemblerListingLocation>$(IntDir)</AssemblerListingLocation>
+      <BasicRuntimeChecks>Default</BasicRuntimeChecks>
+      <BufferSecurityCheck></BufferSecurityCheck>
+      <CallingConvention></CallingConvention>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
+      <FloatingPointModel></FloatingPointModel>
+      <ForceConformanceInForLoopScope></ForceConformanceInForLoopScope>
+      <InlineFunctionExpansion>OnlyExplicitInline</InlineFunctionExpansion>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <MinimalRebuild></MinimalRebuild>
+      <Optimization>MaxSpeed</Optimization>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <RemoveUnreferencedCodeData></RemoveUnreferencedCodeData>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <RuntimeTypeInfo>true</RuntimeTypeInfo>
+      <SupportJustMyCode></SupportJustMyCode>
+      <TreatWChar_tAsBuiltInType></TreatWChar_tAsBuiltInType>
+      <UseFullPaths>false</UseFullPaths>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;HAVE_TOUPCAM;HAVE_CURL;CMAKE_INTDIR="RelWithDebInfo"</PreprocessorDefinitions>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+      <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);WIN32;_WINDOWS;NDEBUG;HAVE_TOUPCAM;HAVE_CURL;CMAKE_INTDIR=\"RelWithDebInfo\"</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>F:\Backup\DELL\ABT\PathoCam\wsi_core\include;F:\Backup\DELL\ABT\PathoCam\libs\toupcam\include;F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\include;C:\Users\Admin\Downloads\opencv\build\include;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Midl>
+      <AdditionalIncludeDirectories>F:\Backup\DELL\ABT\PathoCam\wsi_core\include;F:\Backup\DELL\ABT\PathoCam\libs\toupcam\include;F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\include;C:\Users\Admin\Downloads\opencv\build\include;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+    <Lib>
+      <AdditionalOptions>%(AdditionalOptions) /machine:x64</AdditionalOptions>
+    </Lib>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <CustomBuild Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\CMakeLists.txt">
+      <UseUtf8Encoding>Always</UseUtf8Encoding>
+      <Message Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Building Custom Rule F:/Backup/DELL/ABT/PathoCam/wsi_core/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">setlocal
+"C:\Program Files (x86)\CMake\bin\cmake.exe" -SF:/Backup/DELL/ABT/PathoCam -BF:/Backup/DELL/ABT/PathoCam/build_test --check-stamp-file F:/Backup/DELL/ABT/PathoCam/build_test/wsi_core/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\CMakeFindDependencyMacro.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\ExternalProject\shared_internal_commands.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FetchContent.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FetchContent\CMakeLists.cmake.in;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindOpenSSL.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindPackageHandleStandardArgs.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindPackageMessage.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindTIFF.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindZLIB.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\SelectLibraryConfigurations.cmake;C:\Users\Admin\Downloads\opencv\build\OpenCVConfig-version.cmake;C:\Users\Admin\Downloads\opencv\build\OpenCVConfig.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVConfig.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVModules-debug.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVModules-release.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVModules.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLConfig.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLConfigVersion.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLTargets-debug.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLTargets-release.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLTargets.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\vcpkg-cmake-wrapper.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\openssl\vcpkg-cmake-wrapper.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\tiff\vcpkg-cmake-wrapper.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\zlib\vcpkg-cmake-wrapper.cmake;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</LinkObjects>
+      <Message Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Building Custom Rule F:/Backup/DELL/ABT/PathoCam/wsi_core/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">setlocal
+"C:\Program Files (x86)\CMake\bin\cmake.exe" -SF:/Backup/DELL/ABT/PathoCam -BF:/Backup/DELL/ABT/PathoCam/build_test --check-stamp-file F:/Backup/DELL/ABT/PathoCam/build_test/wsi_core/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\CMakeFindDependencyMacro.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\ExternalProject\shared_internal_commands.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FetchContent.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FetchContent\CMakeLists.cmake.in;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindOpenSSL.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindPackageHandleStandardArgs.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindPackageMessage.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindTIFF.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindZLIB.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\SelectLibraryConfigurations.cmake;C:\Users\Admin\Downloads\opencv\build\OpenCVConfig-version.cmake;C:\Users\Admin\Downloads\opencv\build\OpenCVConfig.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVConfig.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVModules-debug.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVModules-release.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVModules.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLConfig.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLConfigVersion.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLTargets-debug.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLTargets-release.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLTargets.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\vcpkg-cmake-wrapper.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\openssl\vcpkg-cmake-wrapper.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\tiff\vcpkg-cmake-wrapper.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\zlib\vcpkg-cmake-wrapper.cmake;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</LinkObjects>
+      <Message Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">Building Custom Rule F:/Backup/DELL/ABT/PathoCam/wsi_core/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">setlocal
+"C:\Program Files (x86)\CMake\bin\cmake.exe" -SF:/Backup/DELL/ABT/PathoCam -BF:/Backup/DELL/ABT/PathoCam/build_test --check-stamp-file F:/Backup/DELL/ABT/PathoCam/build_test/wsi_core/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\CMakeFindDependencyMacro.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\ExternalProject\shared_internal_commands.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FetchContent.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FetchContent\CMakeLists.cmake.in;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindOpenSSL.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindPackageHandleStandardArgs.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindPackageMessage.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindTIFF.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindZLIB.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\SelectLibraryConfigurations.cmake;C:\Users\Admin\Downloads\opencv\build\OpenCVConfig-version.cmake;C:\Users\Admin\Downloads\opencv\build\OpenCVConfig.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVConfig.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVModules-debug.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVModules-release.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVModules.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLConfig.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLConfigVersion.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLTargets-debug.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLTargets-release.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLTargets.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\vcpkg-cmake-wrapper.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\openssl\vcpkg-cmake-wrapper.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\tiff\vcpkg-cmake-wrapper.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\zlib\vcpkg-cmake-wrapper.cmake;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">false</LinkObjects>
+      <Message Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">Building Custom Rule F:/Backup/DELL/ABT/PathoCam/wsi_core/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">setlocal
+"C:\Program Files (x86)\CMake\bin\cmake.exe" -SF:/Backup/DELL/ABT/PathoCam -BF:/Backup/DELL/ABT/PathoCam/build_test --check-stamp-file F:/Backup/DELL/ABT/PathoCam/build_test/wsi_core/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\CMakeFindDependencyMacro.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\ExternalProject\shared_internal_commands.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FetchContent.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FetchContent\CMakeLists.cmake.in;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindOpenSSL.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindPackageHandleStandardArgs.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindPackageMessage.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindTIFF.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\FindZLIB.cmake;C:\Program Files (x86)\CMake\share\cmake-4.2\Modules\SelectLibraryConfigurations.cmake;C:\Users\Admin\Downloads\opencv\build\OpenCVConfig-version.cmake;C:\Users\Admin\Downloads\opencv\build\OpenCVConfig.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVConfig.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVModules-debug.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVModules-release.cmake;C:\Users\Admin\Downloads\opencv\build\x64\vc16\lib\OpenCVModules.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLConfig.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLConfigVersion.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLTargets-debug.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLTargets-release.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\CURLTargets.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\curl\vcpkg-cmake-wrapper.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\openssl\vcpkg-cmake-wrapper.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\tiff\vcpkg-cmake-wrapper.cmake;C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\share\zlib\vcpkg-cmake-wrapper.cmake;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">false</LinkObjects>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\camera_acquisition.cpp" />
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\preprocess.cpp" />
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\feature_extraction.cpp" />
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\registration.cpp" />
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\stitching_canvas.cpp" />
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\blending.cpp" />
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\ome_tiff_writer.cpp" />
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\roi_processor.cpp" />
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\scan_controller.cpp" />
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\manual_stitcher.cpp" />
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\landingmed_importer.cpp" />
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\grbl_stage.cpp" />
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_core\src\toupcam_acquisition.cpp" />
+    <Natvis Include="F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\nlohmann_json.natvis">
+    </Natvis>
+  </ItemGroup>
+  <ItemGroup />
+  <ItemGroup>
+    <ProjectReference Include="F:\Backup\DELL\ABT\PathoCam\build_test\ZERO_CHECK.vcxproj">
+      <Project>{2EFDF2DC-CA1E-3404-9053-9D2B1E3A5171}</Project>
+      <Name>ZERO_CHECK</Name>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

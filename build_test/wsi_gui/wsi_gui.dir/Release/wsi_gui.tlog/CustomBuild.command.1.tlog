@@ -1,0 +1,24 @@
+^F:\BACKUP\DELL\ABT\PATHOCAM\BUILD_TEST\CMAKEFILES\4EAB33D7BA4D992B1AFEE969C498DDC9\QRC_RESOURCES.CPP.RULE
+setlocal
+cd F:\Backup\DELL\ABT\PathoCam\build_test\wsi_gui
+if %errorlevel% neq 0 goto :cmEnd
+F:
+if %errorlevel% neq 0 goto :cmEnd
+"C:\Program Files (x86)\CMake\bin\cmake.exe" -E cmake_autorcc F:/Backup/DELL/ABT/PathoCam/build_test/wsi_gui/CMakeFiles/wsi_gui_autogen.dir/AutoRcc_resources_3YJK5W5UP7_Info.json Release
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd
+^F:\BACKUP\DELL\ABT\PATHOCAM\WSI_GUI\CMAKELISTS.TXT
+setlocal
+"C:\Program Files (x86)\CMake\bin\cmake.exe" -SF:/Backup/DELL/ABT/PathoCam -BF:/Backup/DELL/ABT/PathoCam/build_test --check-stamp-file F:/Backup/DELL/ABT/PathoCam/build_test/wsi_gui/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd

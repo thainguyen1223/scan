@@ -102,7 +102,7 @@ private:
 
     // Blending parameters
     bool enableBlending_ = true;
-    int blendWidth_ = 50;  // Width of feathered edge in pixels
+    int blendWidth_ = 100;  // Wide blend zone for ToupView-like seamless transitions
 
     // Gain compensation (brightness equalization)
     bool enableGainCompensation_ = true;

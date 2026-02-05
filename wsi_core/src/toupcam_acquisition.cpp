@@ -269,9 +269,25 @@ bool ToupCamAcquisition::open(int deviceIndex) {
     Toupcam_put_Option(impl_->handle_, 0x41, 2);  // Minimum buffer for low latency
     std::cout << "ToupCam: Backend buffer reduced for low latency" << std::endl;
 
+    // === CRITICAL FOR FPS: Limit auto-exposure time ===
+    // Without this limit, auto-exposure can use 500ms+ exposure in dim light
+    // causing FPS to drop to 1-2fps. Limit to 15ms = ~60fps minimum
+    unsigned maxExpoTime = 15000;   // 15ms in microseconds (enables 60fps)
+    unsigned short maxGain = 400;   // Increase gain to compensate for shorter exposure
+    Toupcam_put_MaxAutoExpoTimeAGain(impl_->handle_, maxExpoTime, maxGain);
+    std::cout << "ToupCam: Limited auto-exposure to " << maxExpoTime/1000 << "ms for 60fps" << std::endl;
+
+    // Also ensure auto-exposure is enabled (it usually is by default)
+    Toupcam_put_AutoExpoEnable(impl_->handle_, 1);
+
     // Get current speed
     unsigned short currentSpeed = 0;
     Toupcam_get_Speed(impl_->handle_, &currentSpeed);
+
+    // Log current exposure settings
+    unsigned currentExpo = 0;
+    Toupcam_get_ExpoTime(impl_->handle_, &currentExpo);
+    std::cout << "ToupCam: Current exposure time: " << currentExpo/1000.0 << "ms" << std::endl;
 
     std::cout << "ToupCam: Opened camera at " << width << "x" << height << std::endl;
     std::cout << "ToupCam: Speed level: " << currentSpeed << "/" << maxSpeed << std::endl;
@@ -376,17 +392,29 @@ int ToupCamAcquisition::getResolutionCount() const {
 bool ToupCamAcquisition::grabFrame(cv::Mat& frame, int timeoutMs) {
     if (!impl_->handle_) return false;
 
-    std::unique_lock<std::mutex> lock(impl_->frameMutex_);
+    // NON-BLOCKING: Always return latest frame if available
+    // This enables smooth preview at high polling rates without blocking UI
+    {
+        std::lock_guard<std::mutex> lock(impl_->frameMutex_);
+        if (!impl_->currentFrame_.empty()) {
+            frame = impl_->currentFrame_.clone();
+            // Don't reset frameReady_ - allow multiple reads of same frame
+            // The SDK will keep updating currentFrame_ asynchronously
+            return true;
+        }
+    }
 
-    // Wait for frame with timeout using condition variable (efficient, no busy waiting)
-    bool gotFrame = impl_->frameCV_.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this]() {
-        return impl_->frameReady_.load();
-    });
+    // Only wait if no frame available yet (first frame after connect)
+    if (timeoutMs > 0) {
+        std::unique_lock<std::mutex> lock(impl_->frameMutex_);
+        bool gotFrame = impl_->frameCV_.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this]() {
+            return !impl_->currentFrame_.empty();
+        });
 
-    if (gotFrame && impl_->frameReady_) {
-        frame = impl_->currentFrame_.clone();
-        impl_->frameReady_ = false;
-        return true;
+        if (gotFrame && !impl_->currentFrame_.empty()) {
+            frame = impl_->currentFrame_.clone();
+            return true;
+        }
     }
 
     return false;

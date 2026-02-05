@@ -1,0 +1,117 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\build_test\wsi_gui\wsi_gui_autogen\mocs_compilation_Debug.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\main.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\mainwindow.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\camerapreview.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\stagecontrol.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\acquisitionpanel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\exportdialog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\settingsdialog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\calibrationdialog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\imageviewer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\scanningcanvas.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\stage_settings_dialog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\build_test\wsi_gui\wsi_gui_autogen\3YJK5W5UP7_Debug\qrc_resources.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\build_test\wsi_gui\wsi_gui_autogen\mocs_compilation_Release.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\build_test\wsi_gui\wsi_gui_autogen\3YJK5W5UP7_Release\qrc_resources.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\build_test\wsi_gui\wsi_gui_autogen\mocs_compilation_MinSizeRel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\build_test\wsi_gui\wsi_gui_autogen\3YJK5W5UP7_MinSizeRel\qrc_resources.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\build_test\wsi_gui\wsi_gui_autogen\mocs_compilation_RelWithDebInfo.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="F:\Backup\DELL\ABT\PathoCam\build_test\wsi_gui\wsi_gui_autogen\3YJK5W5UP7_RelWithDebInfo\qrc_resources.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\mainwindow.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\camerapreview.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\stagecontrol.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\acquisitionpanel.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\exportdialog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\settingsdialog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\calibrationdialog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\imageviewer.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\scanningcanvas.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\src\stage_settings_dialog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="F:\Backup\DELL\ABT\PathoCam\build_test\CMakeFiles\4eab33d7ba4d992b1afee969c498ddc9\qrc_resources.cpp.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\CMakeLists.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <Natvis Include="F:\Backup\DELL\ABT\PathoCam\build_test\_deps\json-src\nlohmann_json.natvis" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="F:\Backup\DELL\ABT\PathoCam\wsi_gui\resources\resources.qrc" />
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="CMake Rules">
+      <UniqueIdentifier>{18B61980-C807-3004-BACF-6E315CA5E384}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{1F2D1E21-8130-322A-8A89-9C687A98DC68}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{05BA5F61-E6DF-301D-AAB0-0EEA99FD83A9}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>

@@ -434,7 +434,7 @@ void ManualStitcher::insertFrame(const cv::Mat& frame) {
     // Insert into canvas at level 0 (full resolution)
     canvas_->insertTile(0, frame, insertX, insertY);
 
-    // Mark preview cache as dirty
+    // Mark preview cache as dirty - will regenerate on next getCachedPreview
     previewDirty_ = true;
 }
 
@@ -774,7 +774,7 @@ cv::Mat ManualStitcher::getPreviewWithOrigin(cv::Point2d& previewOrigin, double&
         return cv::Mat();
     }
 
-    // Get canvas bounds to calculate preview origin
+    // Get canvas bounds to calculate preview origin and ORIGINAL canvas size
     int minX, minY, maxX, maxY;
     if (!canvas_->getBounds(0, minX, minY, maxX, maxY)) {
         return cv::Mat();
@@ -787,15 +787,32 @@ cv::Mat ManualStitcher::getPreviewWithOrigin(cv::Point2d& previewOrigin, double&
     previewOrigin.x = minX - CANVAS_OFFSET;
     previewOrigin.y = minY - CANVAS_OFFSET;
 
-    // Get full canvas
+    // Calculate ORIGINAL canvas dimensions (before any downscaling in exportLevel)
+    int tileSize = canvas_->getTileSize();
+    int originalWidth = (maxX - minX + 1) * tileSize;
+    int originalHeight = (maxY - minY + 1) * tileSize;
+
+    // Get canvas (may be downscaled by exportLevel for memory safety)
     cv::Mat full = canvas_->exportLevel(0);
     if (full.empty()) return cv::Mat();
 
-    // Calculate and apply downsampling
-    if (full.cols > maxSize || full.rows > maxSize) {
-        previewScale = static_cast<double>(maxSize) / std::max(full.cols, full.rows);
+    // Calculate TOTAL scale from original canvas to final preview
+    // This includes any downscaling done by exportLevel PLUS preview downscaling
+    double exportScale = static_cast<double>(full.cols) / originalWidth;
+    
+    // Calculate required preview scale based on ORIGINAL canvas size
+    if (originalWidth > maxSize || originalHeight > maxSize) {
+        previewScale = static_cast<double>(maxSize) / std::max(originalWidth, originalHeight);
+    } else {
+        previewScale = 1.0;
+    }
+    
+    // Check if we need additional downscaling for preview
+    if (previewScale < exportScale) {
+        // Need to downscale the exported image further for preview
+        double additionalScale = previewScale / exportScale;
         cv::Mat preview;
-        cv::resize(full, preview, cv::Size(), previewScale, previewScale, cv::INTER_AREA);
+        cv::resize(full, preview, cv::Size(), additionalScale, additionalScale, cv::INTER_AREA);
 
         // Update cache
         cachedPreview_ = preview.clone();
@@ -807,11 +824,15 @@ cv::Mat ManualStitcher::getPreviewWithOrigin(cv::Point2d& previewOrigin, double&
 
         return preview;
     }
+    
+    // exportLevel already downscaled enough or no downscaling needed
+    // Adjust previewScale to match actual exported size
+    previewScale = exportScale;
 
-    // Update cache for non-scaled case
+    // Update cache
     cachedPreview_ = full.clone();
     cachedPreviewOrigin_ = previewOrigin;
-    cachedPreviewScale_ = 1.0;
+    cachedPreviewScale_ = previewScale;
     cachedPreviewMaxSize_ = maxSize;
     cachedPreviewTileCount_ = tileCount_;
     previewDirty_ = false;
@@ -826,7 +847,7 @@ void ManualStitcher::getPreviewParams(cv::Point2d& previewOrigin, double& previe
 }
 
 cv::Mat ManualStitcher::getCachedPreview(cv::Point2d& previewOrigin, double& previewScale, int maxSize) {
-    // Check if cache is still valid
+    // Simple cache check - regenerate if tile count changed or cache is dirty
     if (!previewDirty_ && cachedPreviewTileCount_ == tileCount_ &&
         cachedPreviewMaxSize_ == maxSize && !cachedPreview_.empty()) {
         // Return cached preview
@@ -835,7 +856,8 @@ cv::Mat ManualStitcher::getCachedPreview(cv::Point2d& previewOrigin, double& pre
         return cachedPreview_;
     }
 
-    // Cache is dirty or maxSize changed, regenerate
+    // Cache is dirty or tile count changed, regenerate
+    // Note: exportLevel now has built-in 16000px limit for memory safety
     return getPreviewWithOrigin(previewOrigin, previewScale, maxSize);
 }
 

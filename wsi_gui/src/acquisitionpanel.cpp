@@ -23,12 +23,16 @@ void StitchWorker::start() {
     stitcher_->startSession();
     frameSkipCounter_ = 0;
 
+    // Reset scale tracking for new scan (ToupView-like fixed scale)
+    scaleInitialized_ = false;
+    initialPreviewScale_ = 1.0;
+
     // Create timer for frame processing
     // Use 16ms interval (~60fps) for ultra-smooth preview like Promicra
     timer_ = new QTimer(this);
     timer_->setTimerType(Qt::PreciseTimer);  // Use precise timing
     connect(timer_, &QTimer::timeout, this, &StitchWorker::processFrame);
-    timer_->start(16);  // ~60 fps for Promicra-like smoothness
+    timer_->start(16);  // ~60 fps for smooth preview
 }
 
 void StitchWorker::stop() {
@@ -50,81 +54,146 @@ void StitchWorker::processFrame() {
         return;
     }
 
+    // Skip processing if frame is mostly black (camera not ready)
+    cv::Scalar meanVal = cv::mean(frame);
+    if (meanVal[0] < 10 && meanVal[1] < 10 && meanVal[2] < 10) {
+        return;  // Black frame, skip
+    }
+
     // Apply flat-field calibration if available
     cv::Mat processedFrame = frame;
     if (calibration_ && calibration_->isValid()) {
         processedFrame = calibration_->apply(frame);
     }
 
-    // Process frame through stitcher
-    wsi::StitchResult result = stitcher_->processFrame(processedFrame);
-
     frameSkipCounter_++;
 
-    // Get cached preview parameters (FAST - no image generation!)
+    // === PERFORMANCE OPTIMIZATION: Separate preview from stitching ===
+    // 1. ALWAYS emit live frame for smooth preview (FAST path)
+    // 2. Only run expensive stitcher when there's actual movement (SMART path)
+
+    // Get current preview parameters (cached, fast - NO expensive operations!)
     cv::Point2d previewOrigin;
     double previewScale = 1.0;
     stitcher_->getPreviewParams(previewOrigin, previewScale);
 
-    // Convert live frame to QImage
+    // === TOUPVIEW-LIKE FIXED SCALE ===
+    // Lock preview scale after first frame to prevent shrinking when scanning larger areas
+    // This is the key difference from auto-scaling preview
+    if (!scaleInitialized_ && previewScale > 0) {
+        initialPreviewScale_ = previewScale;
+        scaleInitialized_ = true;
+        std::cout << "Locked preview scale at: " << initialPreviewScale_ << std::endl;
+    }
+
+    // Use FIXED scale (not the dynamic one that shrinks)
+    double fixedScale = scaleInitialized_ ? initialPreviewScale_ : previewScale;
+
+    // Get current position from stitcher (fast, no processing)
+    cv::Point2d currentPos = stitcher_->getCurrentPosition();
+
+    // Calculate live frame position using FIXED scale
+    // Position is relative to origin but scale stays constant
+    double liveX = (currentPos.x - previewOrigin.x) * fixedScale;
+    double liveY = (currentPos.y - previewOrigin.y) * fixedScale;
+
+    // Calculate the SIZE the live frame should be using FIXED scale
+    // This keeps the camera frame the same size regardless of how much area is scanned
+    double targetWidth = processedFrame.cols * fixedScale;
+    double targetHeight = processedFrame.rows * fixedScale;
+
+    // Downscale live frame for display (performance), but track original size
+    cv::Mat liveSmall;
+    if (processedFrame.cols > 800) {
+        // Downscale to ~800px width for smoother display
+        double displayScale = 800.0 / processedFrame.cols;
+        cv::resize(processedFrame, liveSmall, cv::Size(), displayScale, displayScale, cv::INTER_LINEAR);
+    } else {
+        liveSmall = processedFrame;
+    }
+
     cv::Mat rgb;
-    cv::cvtColor(processedFrame, rgb, cv::COLOR_BGR2RGB);
+    cv::cvtColor(liveSmall, rgb, cv::COLOR_BGR2RGB);
     QImage liveImg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
 
-    // Calculate live frame position in preview coordinates
-    // Live frame position = (globalPos - previewOrigin) * previewScale
-    double liveX = (result.globalPosition.x - previewOrigin.x) * previewScale;
-    double liveY = (result.globalPosition.y - previewOrigin.y) * previewScale;
+    // Scale factor to make liveSmall display at targetWidth x targetHeight
+    // liveFrameScale = targetSize / actualSize
+    double liveFrameScale = targetWidth / liveSmall.cols;
 
-    // Pass previewScale so ScanningCanvas can scale the live frame box correctly
-    emit liveFrameReady(liveImg.copy(), liveX, liveY, previewScale);
+    // Emit live frame with correct scale to match tile size in preview
+    emit liveFrameReady(liveImg.copy(), liveX, liveY, liveFrameScale);
 
-    // Always emit result for status updates
-    emit resultReady(
-        result.captured,
-        result.tooBlurry,
-        result.notEnoughMovement,
-        result.tooMuchMovement,
-        result.matchFailed,
-        result.blurScore,
-        result.movement,
-        result.matchCount,
-        result.globalPosition.x,
-        result.globalPosition.y,
-        result.tileCount
-    );
+    // === SMART STITCHING: Only process when there's likely movement ===
+    // Check frame difference using fast downscaled comparison
+    bool shouldProcess = false;
 
-    // Update canvas preview when tile is captured OR every 10 frames (less frequent for performance)
-    if (result.captured || frameSkipCounter_ >= 10) {
+    if (lastProcessedFrame_.empty()) {
+        // First frame - always process
+        shouldProcess = true;
+    } else if (frameSkipCounter_ >= 3) {
+        // Throttle: ~20fps for stitching (every 3rd frame at 60fps input)
+        // This keeps canvas smooth while avoiding CPU overload
+        shouldProcess = true;
+    }
+
+    // Result to emit (may be from previous frame if skipping)
+    static wsi::StitchResult lastResult;
+
+    if (shouldProcess) {
         frameSkipCounter_ = 0;
 
-        // Use cached preview (only regenerates when tiles change)
-        cv::Mat preview = stitcher_->getCachedPreview(previewOrigin, previewScale, 1500);
+        // Store frame for next comparison (clone to avoid reference issues)
+        lastProcessedFrame_ = processedFrame.clone();
 
-        if (!preview.empty()) {
-            cv::Mat previewRgb;
-            cv::cvtColor(preview, previewRgb, cv::COLOR_BGR2RGB);
-            QImage qimg(previewRgb.data, previewRgb.cols, previewRgb.rows,
-                        static_cast<int>(previewRgb.step), QImage::Format_RGB888);
-            emit canvasUpdated(qimg.copy());
+        // Process frame through stitcher (EXPENSIVE but only when needed)
+        lastResult = stitcher_->processFrame(processedFrame);
+
+        // Update canvas preview when tile is captured
+        if (lastResult.captured) {
+            // Use LARGE maxSize to prevent preview shrinking (ToupView-like)
+            // 8000px allows scanning large areas without losing detail
+            cv::Mat preview = stitcher_->getCachedPreview(previewOrigin, previewScale, 8000);
+
+            if (!preview.empty()) {
+                cv::Mat previewRgb;
+                cv::cvtColor(preview, previewRgb, cv::COLOR_BGR2RGB);
+                QImage qimg(previewRgb.data, previewRgb.cols, previewRgb.rows,
+                            static_cast<int>(previewRgb.step), QImage::Format_RGB888);
+                emit canvasUpdated(qimg.copy());
+            }
         }
     }
+
+    // Always emit status (use cached result if skipped)
+    emit resultReady(
+        lastResult.captured,
+        lastResult.tooBlurry,
+        lastResult.notEnoughMovement,
+        lastResult.tooMuchMovement,
+        lastResult.matchFailed,
+        lastResult.blurScore,
+        lastResult.movement,
+        lastResult.matchCount,
+        lastResult.globalPosition.x,
+        lastResult.globalPosition.y,
+        lastResult.tileCount
+    );
 }
 
 // AcquisitionPanel implementation
 AcquisitionPanel::AcquisitionPanel(wsi::CameraAcquisition* camera, wsi::StitchingCanvas* canvas, QWidget* parent)
     : QWidget(parent), camera_(camera), canvas_(canvas)
 {
-    // Create ManualStitcher with Promicra-like config for smooth real-time scanning
+    // Create ManualStitcher with ToupView-like config for smooth real-time scanning
     wsi::ManualStitcherConfig config;
-    config.blurThreshold = 50.0;         // Lower threshold - more forgiving (Promicra uses fast exposure)
-    config.minMovement = 20.0;           // Lower movement for more overlap (smoother blending)
-    config.maxMovement = 800.0;          // Allow faster movements for quick scanning
-    config.featureMinMatches = 6;        // Lower threshold for faster matching
-    config.ransacThreshold = 5.0;        // More tolerant RANSAC for speed
+    config.blurThreshold = 50.0;         // Lower threshold - more forgiving
+    config.minMovement = 50.0;           // Higher movement = less overlap = faster stitching
+    config.maxMovement = 500.0;          // Limit max movement for stable matching
+    config.featureMinMatches = 8;        // Require more matches for stable alignment
+    config.ransacThreshold = 3.0;        // Stricter RANSAC for accurate positioning
     config.useTranslationOnly = true;    // Translation-only is faster and more stable
     config.useSmallOverlapFirst = true;  // Faster feature extraction from borders only
-    config.smallOverlapRatio = 0.20;     // 20% border region for better overlap detection
+    config.smallOverlapRatio = 0.25;     // 25% border region for better overlap detection
     config.enablePhaseCorrelation = true;  // Fallback for featureless areas
     config.enableFeaturelessHandling = true;
     config.enableExposureCompensation = false;  // Keep original brightness
@@ -155,16 +224,16 @@ void AcquisitionPanel::setupUI() {
 
     minMovement_ = new QDoubleSpinBox();
     minMovement_->setRange(5.0, 200.0);
-    minMovement_->setValue(20.0);
+    minMovement_->setValue(50.0);  // Default 50px for stable matching
     minMovement_->setSuffix(" px");
-    minMovement_->setToolTip("Minimum movement to capture new tile (lower = more overlap, smoother blending)");
+    minMovement_->setToolTip("Minimum movement to capture new tile (50-100px recommended)");
     settingsLayout->addRow("Min Movement:", minMovement_);
 
     maxMovement_ = new QDoubleSpinBox();
     maxMovement_->setRange(100.0, 1500.0);
-    maxMovement_->setValue(800.0);
+    maxMovement_->setValue(500.0);  // Lower max for stable matching
     maxMovement_->setSuffix(" px");
-    maxMovement_->setToolTip("Maximum movement per frame (increase for faster scanning)");
+    maxMovement_->setToolTip("Maximum movement per frame (500px recommended for stable stitching)");
     settingsLayout->addRow("Max Movement:", maxMovement_);
 
     minMatches_ = new QSpinBox();

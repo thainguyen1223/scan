@@ -1,0 +1,10 @@
+^F:\BACKUP\DELL\ABT\PATHOCAM\WSI_CORE\CMAKELISTS.TXT
+setlocal
+"C:\Program Files (x86)\CMake\bin\cmake.exe" -SF:/Backup/DELL/ABT/PathoCam -BF:/Backup/DELL/ABT/PathoCam/build_test --check-stamp-file F:/Backup/DELL/ABT/PathoCam/build_test/wsi_core/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd

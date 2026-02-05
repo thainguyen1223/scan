@@ -4,6 +4,7 @@
 #include <QLabel>
 #include <QComboBox>
 #include <QPushButton>
+#include <QCheckBox>
 #include <QTimer>
 #include <QFutureWatcher>
 #include <opencv2/opencv.hpp>
@@ -35,6 +36,7 @@ private slots:
     void onRefreshDevices();
     void onDeviceSelected(int index);
     void onResolutionChanged(int index);
+    void onHighFpsToggled(bool enabled);
     void updatePreview();
     void onDeviceEnumerationFinished();
 
@@ -50,6 +52,7 @@ private:
     // UI elements
     QComboBox* deviceCombo_;
     QComboBox* resolutionCombo_;
+    QCheckBox* highFpsCheck_;  // 60fps mode - uses lower resolution
     QPushButton* connectBtn_;
     QPushButton* refreshBtn_;
     QLabel* previewLabel_;

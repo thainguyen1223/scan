@@ -1,0 +1,13 @@
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\camera_acquisition.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\camera_acquisition.obj
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\preprocess.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\preprocess.obj
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\feature_extraction.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\feature_extraction.obj
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\registration.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\registration.obj
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\stitching_canvas.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\stitching_canvas.obj
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\blending.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\blending.obj
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\ome_tiff_writer.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\ome_tiff_writer.obj
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\roi_processor.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\roi_processor.obj
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\scan_controller.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\scan_controller.obj
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\manual_stitcher.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\manual_stitcher.obj
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\landingmed_importer.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\landingmed_importer.obj
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\grbl_stage.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\grbl_stage.obj
+F:\Backup\DELL\ABT\PathoCam\wsi_core\src\toupcam_acquisition.cpp;F:\Backup\DELL\ABT\PathoCam\build_test\wsi_core\wsi_core.dir\Release\toupcam_acquisition.obj

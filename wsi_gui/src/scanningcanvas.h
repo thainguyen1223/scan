@@ -58,6 +58,7 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
+    void drawCheckerboard(QPainter& painter);  // Checkered bg like ToupView
     void drawGrid(QPainter& painter);
     void drawMinimap(QPainter& painter);
     void drawLiveFrame(QPainter& painter);
@@ -91,6 +92,7 @@ private:
     // Follow camera mode (like ToupView)
     bool followCamera_ = true;  // Default ON - auto-pan to keep live frame visible
     double followZoom_ = 1.0;   // Fixed zoom level when following
+    bool hasInitialZoom_ = false;  // Track if initial zoom has been set
 
     // Colors
     QColor gridColor_{100, 100, 100, 100};

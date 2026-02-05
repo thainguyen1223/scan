@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <CustomBuild Include="F:\Backup\DELL\ABT\PathoCam\build_test\CMakeFiles\4699c017d51ac5de40caf0c75b6d16fc\INSTALL_force.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="CMake Rules">
+      <UniqueIdentifier>{18B61980-C807-3004-BACF-6E315CA5E384}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>

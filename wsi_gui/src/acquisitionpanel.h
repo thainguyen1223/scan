@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <QThread>
 #include <memory>
+#include <opencv2/core.hpp>
 
 namespace wsi {
     class CameraAcquisition;
@@ -123,4 +124,10 @@ private:
     bool running_ = false;
     QTimer* timer_ = nullptr;
     int frameSkipCounter_ = 0;
+    cv::Mat lastProcessedFrame_;  // For frame difference detection (performance optimization)
+
+    // FIXED SCALE: Lock preview scale after first frame (ToupView-like behavior)
+    // This prevents shrinking when scanning larger areas
+    double initialPreviewScale_ = 1.0;
+    bool scaleInitialized_ = false;
 };

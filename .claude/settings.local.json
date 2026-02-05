@@ -56,7 +56,13 @@
       "Bash(cmd //c \"type F:\\\\Backup\\\\DELL\\\\ABT\\\\PathoCam\\\\YFB-T001\\\\YFB-T001\\\\YFB-T001.json | more +1 | findstr /n . | findstr /b \"\"[1-9]:\"\" | findstr /b \"\"[1-9][0-9]:\"\"\")",
       "Bash(.build_release.bat)",
       "Bash(cmd //c \"cd /d F:\\\\Backup\\\\DELL\\\\ABT\\\\PathoCam && build_release.bat\")",
-      "Bash(cmd //c \"F:\\\\Backup\\\\DELL\\\\ABT\\\\PathoCam\\\\build_release.bat\")"
+      "Bash(cmd //c \"F:\\\\Backup\\\\DELL\\\\ABT\\\\PathoCam\\\\build_release.bat\")",
+      "Bash(./copy_dlls.bat)",
+      "WebFetch(domain:www.touptekphotonics.com)",
+      "WebFetch(domain:songlongvn.com)",
+      "Bash(git add:*)",
+      "Bash(git commit -m \"$\\(cat <<''EOF''\nfeat: Add ToupCam SDK native support and Follow Camera mode\n\nMajor improvements for smoother scanning experience:\n\n- Add native ToupCam SDK integration for better performance\n  - Multi-threaded image processing\n  - Optimized demosaic \\(BILINEAR\\) for lower latency\n  - Configurable backend buffer \\(low-latency mode\\)\n  - Frame flush capability for responsiveness\n\n- Implement Follow Camera mode \\(like ToupView\\)\n  - Auto-pan canvas to keep live frame centered\n  - Maintain consistent frame size during movement\n  - Toggle with ''F'' key or via UI\n\n- Improve loop closure detection\n  - Aggressive relocalization searches ALL keyframes\n  - Auto-downscaling for high-res frames \\(>2000px\\)\n  - Better matching when returning to scanned areas\n\n- Add resolution selection for ToupCam\n  - Support multiple resolution modes\n  - Index 0: 4K ~17fps, Index 1: 2K ~60fps\n\n- Update SYSTEM_ARCHITECTURE.md with comprehensive documentation\n\nCo-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>\nEOF\n\\)\")",
+      "Bash(git push:*)"
     ]
   }
 }

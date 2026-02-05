@@ -472,7 +472,9 @@ bool CameraAcquisition::isOpen() const {
 bool CameraAcquisition::grabFrame(cv::Mat& frame) {
 #ifdef HAVE_TOUPCAM
     if (impl_->backend_ == CameraBackend::ToupCam && impl_->toupCam_) {
-        bool success = impl_->toupCam_->grabFrame(frame, 100);  // 100ms timeout
+        // Use very short timeout (1ms) - grabFrame returns immediately if frame available
+        // This prevents blocking the UI thread during preview
+        bool success = impl_->toupCam_->grabFrame(frame, 1);
 
         if (success && !frame.empty()) {
             // Store current frame for preview access

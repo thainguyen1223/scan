@@ -249,13 +249,20 @@ private:
     double avgProcessingTime_ = 0.0;
     int processedFrames_ = 0;
 
-    // Preview caching (reduces lag during scanning)
+    // Preview caching - ToupView-style incremental updates
+    // Instead of re-exporting entire canvas, we maintain a preview buffer
+    // and only add new tiles to it
     mutable cv::Mat cachedPreview_;
     mutable cv::Point2d cachedPreviewOrigin_{0, 0};
     mutable double cachedPreviewScale_ = 1.0;
     mutable int cachedPreviewMaxSize_ = 0;
     mutable int cachedPreviewTileCount_ = -1;  // Track when cache becomes dirty
     mutable bool previewDirty_ = true;
+    
+    // Incremental preview: track last inserted tile position for efficient update
+    mutable cv::Mat lastInsertedTile_;
+    mutable cv::Point2d lastInsertedPosition_{0, 0};
+    mutable bool hasIncrementalUpdate_ = false;
 
     // Thread safety
     mutable std::mutex mutex_;
