@@ -54,7 +54,7 @@ private:
     cv::Mat confidenceMask_;    // Cached mask for confidence calculation (reused each frame)
     cv::Point cachedPeakLoc_{-1, -1};  // Track last peak location to invalidate mask
     cv::Ptr<cv::CLAHE> clahe_;          // Cached CLAHE for local contrast enhancement
-    cv::Size processingSize_{1024, 1024};
+    cv::Size processingSize_{512, 512};
     double confidenceThreshold_ = 0.20;
     double referenceScale_ = 1.0;
 };

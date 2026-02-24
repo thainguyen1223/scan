@@ -30,8 +30,8 @@ struct PipelineConfig {
     double maxMovement = 500.0;
 
     // Phase correlator
-    int phaseProcessingWidth = 1024;
-    int phaseProcessingHeight = 1024;
+    int phaseProcessingWidth = 512;
+    int phaseProcessingHeight = 512;
     double phaseConfidenceThreshold = 0.20;
 
     // Keyframe / relocalization

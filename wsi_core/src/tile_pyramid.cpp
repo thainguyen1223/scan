@@ -171,9 +171,13 @@ std::vector<TileCoord> TilePyramid::insertIntoLevel0(const cv::Mat& image, int w
             // Blend into tile
             cv::Mat dstRegion = td.pixels(cv::Rect(dstX, dstY, intW, intH));
 
-            // Check if destination is empty
-            cv::Scalar dstSum = cv::sum(dstRegion);
-            bool dstEmpty = (dstSum[0] + dstSum[1] + dstSum[2]) < 1.0;
+            // Fast empty check: sample center pixel first, only do full cv::sum to confirm
+            const uchar* cPx = dstRegion.ptr<uchar>(intH / 2) + (intW / 2) * 3;
+            bool dstEmpty = (cPx[0] == 0 && cPx[1] == 0 && cPx[2] == 0);
+            if (dstEmpty) {
+                cv::Scalar dstSum = cv::sum(dstRegion);
+                dstEmpty = (dstSum[0] + dstSum[1] + dstSum[2]) < 1.0;
+            }
 
             if (dstEmpty) {
                 srcRegion.copyTo(dstRegion);
