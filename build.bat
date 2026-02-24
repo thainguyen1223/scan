@@ -7,7 +7,7 @@ echo ========================================
 echo.
 
 :: Load environment from setup_env.bat
-set QT6_PATH=F:\Data\Qt\6.10.1\msvc2022_64
+set QT6_PATH=C:\Qt\6.10.2\msvc2022_64
 set OPENCV_PATH=C:\Users\Admin\Downloads\opencv\build
 set VCPKG_PATH=C:\Users\Admin\Downloads\vcpkg
 

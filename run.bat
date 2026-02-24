@@ -7,7 +7,7 @@ echo ========================================
 echo.
 
 set EXE_PATH=build_tmp\wsi_gui\Release\wsi_gui.exe
-set QT_PATH=F:\Data\Qt\6.10.1\msvc2022_64
+set QT_PATH=C:\Qt\6.10.2\msvc2022_64
 set OPENCV_PATH=C:\Users\Admin\Downloads\opencv\build\x64\vc16\bin
 
 :: Check if executable exists

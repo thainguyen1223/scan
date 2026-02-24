@@ -4,6 +4,7 @@
 #include "acquisitionpanel.h"
 #include "imageviewer.h"
 #include "scanningcanvas.h"
+#include "gl_tile_renderer.h"
 #include "exportdialog.h"
 #include "settingsdialog.h"
 #include "calibrationdialog.h"
@@ -36,6 +37,7 @@ MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
     , camera_(std::make_unique<wsi::CameraAcquisition>())
     , canvas_(std::make_unique<wsi::StitchingCanvas>())
+    , pyramid_(std::make_unique<wsi::TilePyramid>())
 {
     setWindowTitle("PathoCam - Manual WSI Scanner");
     setMinimumSize(1200, 800);
@@ -51,14 +53,36 @@ MainWindow::MainWindow(QWidget* parent)
 
     imageViewer_ = new ImageViewer(this);
     scanningCanvas_ = new ScanningCanvas(this);
+    glRenderer_ = new GlTileRenderer(pyramid_.get(), this);
 
     centralStack_->addWidget(imageViewer_);      // Index 0 - Normal view
-    centralStack_->addWidget(scanningCanvas_);   // Index 1 - Scanning view
+    centralStack_->addWidget(scanningCanvas_);   // Index 1 - Legacy scanning view
+    centralStack_->addWidget(glRenderer_);       // Index 2 - New OpenGL scanning view
 
     setCentralWidget(centralStack_);
 
-    // Start with scanning canvas (more useful for WSI scanner)
-    centralStack_->setCurrentIndex(1);
+    // Start with OpenGL renderer (new pipeline)
+    centralStack_->setCurrentIndex(2);
+
+    // Create pipeline (connects camera -> ring buffer -> stitcher -> pyramid)
+    pipeline_ = std::make_unique<wsi::StitcherPipeline>(pyramid_.get(), this);
+
+    // Connect pipeline signals to GL renderer
+    connect(pipeline_.get(), &wsi::StitcherPipeline::tilesInserted,
+            glRenderer_, &GlTileRenderer::onTilesInserted,
+            Qt::QueuedConnection);
+
+    connect(pipeline_.get(), &wsi::StitcherPipeline::statusUpdated,
+            this, &MainWindow::onPipelineStatusUpdated,
+            Qt::QueuedConnection);
+
+    connect(pipeline_.get(), &wsi::StitcherPipeline::liveFrameReady,
+            this, &MainWindow::onPipelineLiveFrame,
+            Qt::QueuedConnection);
+
+    connect(pipeline_.get(), &wsi::StitcherPipeline::errorOccurred,
+            this, &MainWindow::onPipelineError,
+            Qt::QueuedConnection);
 
     // Status timer
     statusTimer_ = new QTimer(this);
@@ -69,6 +93,10 @@ MainWindow::MainWindow(QWidget* parent)
 }
 
 MainWindow::~MainWindow() {
+    // Stop pipeline before destruction
+    if (pipeline_ && pipeline_->isRunning()) {
+        pipeline_->stop();
+    }
     saveSettings();
 }
 
@@ -81,6 +109,11 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         if (result == QMessageBox::No) {
             event->ignore();
             return;
+        }
+
+        // Stop pipeline on quit
+        if (pipeline_ && pipeline_->isRunning()) {
+            pipeline_->stop();
         }
     }
 
@@ -244,20 +277,39 @@ void MainWindow::saveSettings() {
 }
 
 void MainWindow::onNewProject() {
+    // Stop pipeline if running
+    if (pipeline_ && pipeline_->isRunning()) {
+        pipeline_->stop();
+    }
+
     currentProjectPath_.clear();
     canvas_ = std::make_unique<wsi::StitchingCanvas>();
+    pyramid_->clear();
     imageViewer_->clear();
     scanningCanvas_->clear();
+    glRenderer_->clear();
     statusLabel_->setText("New project created");
 }
 
 void MainWindow::onOpenProject() {
     QString path = QFileDialog::getOpenFileName(this, "Open Project",
-        QString(), "PathoCam Projects (*.pcam);;All Files (*)");
+        QString(), "PathoCam Projects (*.pcam *.pcam2);;All Files (*)");
 
     if (path.isEmpty()) return;
 
-    // Load project
+    // Try new format first (.pcam2)
+    if (path.endsWith(".pcam2") || pyramid_->loadFromFile(path.toStdString())) {
+        currentProjectPath_ = path;
+        glRenderer_->invalidateAllTiles();
+        statusLabel_->setText(QString("Project loaded: %1 tiles from %2")
+            .arg(pyramid_->tileCount())
+            .arg(QFileInfo(path).fileName()));
+        centralStack_->setCurrentIndex(2); // Switch to GL renderer
+        glRenderer_->fitToWindow();
+        return;
+    }
+
+    // Fall back to legacy format (.pcam)
     if (canvas_->loadFromFile(path.toStdString())) {
         currentProjectPath_ = path;
         statusLabel_->setText(QString("Project loaded: %1 tiles from %2")
@@ -273,6 +325,7 @@ void MainWindow::onOpenProject() {
             imageViewer_->setImage(qimg.copy());
             scanningCanvas_->setBackground(qimg.copy());
         }
+        centralStack_->setCurrentIndex(1); // Legacy canvas
     } else {
         QMessageBox::warning(this, "Load Error",
             "Failed to load project from: " + path);
@@ -280,25 +333,47 @@ void MainWindow::onOpenProject() {
 }
 
 void MainWindow::onSaveProject() {
-    if (canvas_->isEmpty()) {
+    // Check both old and new storage
+    bool hasPyramidData = !pyramid_->isEmpty();
+    bool hasCanvasData = !canvas_->isEmpty();
+
+    if (!hasPyramidData && !hasCanvasData) {
         QMessageBox::information(this, "Nothing to Save",
             "No tiles have been captured yet. Start scanning to capture tiles.");
         return;
     }
 
     if (currentProjectPath_.isEmpty()) {
-        QString path = QFileDialog::getSaveFileName(this, "Save Project",
-            QString(), "PathoCam Projects (*.pcam)");
+        QString filter = hasPyramidData
+            ? "PathoCam v2 Projects (*.pcam2)"
+            : "PathoCam Projects (*.pcam)";
+        QString path = QFileDialog::getSaveFileName(this, "Save Project", QString(), filter);
         if (path.isEmpty()) return;
         currentProjectPath_ = path;
     }
 
-    // Save project
-    if (canvas_->saveToFile(currentProjectPath_.toStdString())) {
-        statusLabel_->setText(QString("Project saved: %1 tiles to %2")
-            .arg(canvas_->getTileCount())
-            .arg(QFileInfo(currentProjectPath_).fileName()));
+    bool saved = false;
+    if (hasPyramidData) {
+        // Ensure .pcam2 extension
+        if (!currentProjectPath_.endsWith(".pcam2")) {
+            currentProjectPath_ += ".pcam2";
+        }
+        saved = pyramid_->saveToFile(currentProjectPath_.toStdString());
+        if (saved) {
+            statusLabel_->setText(QString("Project saved: %1 tiles to %2")
+                .arg(pyramid_->tileCount())
+                .arg(QFileInfo(currentProjectPath_).fileName()));
+        }
     } else {
+        saved = canvas_->saveToFile(currentProjectPath_.toStdString());
+        if (saved) {
+            statusLabel_->setText(QString("Project saved: %1 tiles to %2")
+                .arg(canvas_->getTileCount())
+                .arg(QFileInfo(currentProjectPath_).fileName()));
+        }
+    }
+
+    if (!saved) {
         QMessageBox::warning(this, "Save Error",
             "Failed to save project to: " + currentProjectPath_);
     }
@@ -382,34 +457,43 @@ void MainWindow::onCalibration() {
         statusLabel_->setText(QString("Calibration applied (Uniformity: %1%)")
             .arg(calibration_.getUniformityScore(), 0, 'f', 1));
 
-        // Pass calibration to acquisition panel
+        // Pass calibration to acquisition panel and pipeline
         acquisitionPanel_->setCalibration(&calibration_);
+        if (pipeline_) {
+            pipeline_->setFlatFieldCalibration(calibration_);
+        }
     }
 }
 
 void MainWindow::onAbout() {
     QMessageBox::about(this, "About PathoCam",
         "<h2>PathoCam WSI Scanner</h2>"
-        "<p>Version 1.0.0</p>"
+        "<p>Version 2.0.0</p>"
         "<p>A manual whole slide imaging system for digital pathology.</p>"
-        "<p>Built with Qt6 and OpenCV.</p>");
+        "<p>Built with Qt6, OpenCV, and OpenGL.</p>"
+        "<p>New: Tile-pyramid architecture, phase correlation, GPU rendering.</p>");
 }
 
 void MainWindow::onCameraConnected() {
     statusLabel_->setText("Camera connected");
     acquisitionPanel_->setEnabled(true);
 
-    // Update scanning canvas tile size based on camera resolution
+    // Update tile size based on camera resolution
     auto format = camera_->getCurrentFormat();
     if (format.width > 0 && format.height > 0) {
         scanningCanvas_->setTileSize(format.width, format.height);
-        std::cout << "Set tile size to camera resolution: " << format.width << "x" << format.height << std::endl;
+        glRenderer_->setTileSize(format.width, format.height);
     }
 }
 
 void MainWindow::onCameraDisconnected() {
     statusLabel_->setText("Camera disconnected");
     acquisitionPanel_->setEnabled(false);
+
+    // Stop pipeline if running
+    if (pipeline_ && pipeline_->isRunning()) {
+        pipeline_->stop();
+    }
 }
 
 void MainWindow::onFrameCaptured() {
@@ -420,27 +504,30 @@ void MainWindow::onFrameCaptured() {
 
 void MainWindow::onAcquisitionStarted() {
     isAcquiring_ = true;
-    progressBar_->setVisible(false);  // We use real-time status instead
+    progressBar_->setVisible(false);
     statusLabel_->setText("Scanning... Move the stage slowly");
 
-    // Switch to scanning canvas view
-    centralStack_->setCurrentIndex(1);
-    scanningCanvas_->clear();
+    // Switch to OpenGL renderer
+    centralStack_->setCurrentIndex(2);
+    glRenderer_->clear();
+    glRenderer_->setFollowCamera(true);
 
-    // Ensure tile size matches camera resolution
-    auto format = camera_->getCurrentFormat();
-    if (format.width > 0 && format.height > 0) {
-        scanningCanvas_->setTileSize(format.width, format.height);
+    // Start pipeline instead of legacy StitchWorker
+    if (pipeline_ && camera_->isOpen()) {
+        // Apply calibration to pipeline
+        if (calibration_.isValid()) {
+            pipeline_->setFlatFieldCalibration(calibration_);
+        }
+
+        // Reset and start
+        pipeline_->resetSession();
+        pipeline_->start(camera_.get());
     }
-
-    // Enable follow camera mode by default for ToupView-like behavior
-    scanningCanvas_->setFollowCamera(true);
 }
 
 void MainWindow::onAcquisitionProgress(int current, int total) {
     Q_UNUSED(current);
     Q_UNUSED(total);
-    // Progress is now shown in the acquisition panel
 }
 
 void MainWindow::onAcquisitionCompleted() {
@@ -448,33 +535,67 @@ void MainWindow::onAcquisitionCompleted() {
     progressBar_->setVisible(false);
     statusLabel_->setText("Scanning stopped");
 
-    // Keep showing scanning canvas with the result
+    // Stop pipeline
+    if (pipeline_ && pipeline_->isRunning()) {
+        pipeline_->stop();
+    }
 }
 
 void MainWindow::onPreviewUpdated(const QImage& preview) {
-    // Update both viewers with the stitched preview
     if (!preview.isNull()) {
         imageViewer_->setImage(preview);
-        scanningCanvas_->setBackground(preview);
     }
 }
 
 void MainWindow::onLiveFrameUpdated(const QImage& frame, double posX, double posY, double scale) {
-    // Update scanning canvas with live camera frame
-    // scale is used to make the green box shrink proportionally when scanning wider areas
-    if (!frame.isNull()) {
+    // Legacy path - forward to ScanningCanvas if it's the active view
+    if (centralStack_->currentIndex() == 1 && !frame.isNull()) {
         scanningCanvas_->setLiveFrame(frame, QPointF(posX, posY), scale);
         scanningCanvas_->setCurrentPosition(QPointF(posX, posY));
     }
 }
 
-void MainWindow::onBackgroundUpdated(const QImage& background) {
-    // Update scanning canvas background WITHOUT auto-fit during scanning
-    // This prevents view jumping and keeps background aligned with live frame
-    if (!background.isNull()) {
-        scanningCanvas_->setBackground(background, false);  // Don't auto-fit during scanning
+void MainWindow::onBackgroundUpdated(const QImage& background, double originX, double originY, double worldScale) {
+    // Legacy path - forward to ScanningCanvas if it's the active view
+    if (centralStack_->currentIndex() == 1 && !background.isNull()) {
+        scanningCanvas_->setBackgroundWorld(background, originX, originY, worldScale);
     }
 }
+
+// ─── New Pipeline Slots ─────────────────────────────────────────
+
+void MainWindow::onPipelineStatusUpdated(wsi::PipelineStatus status) {
+    glRenderer_->setStatus(status);
+
+    // Update acquisition panel with pipeline status
+    acquisitionPanel_->updatePipelineStatus(status);
+
+    // Update status bar with pipeline info
+    fpsLabel_->setText(QString("Cap: %1 | Stitch: %2 fps | %3ms")
+        .arg(status.captureFps, 0, 'f', 1)
+        .arg(status.stitchFps, 0, 'f', 1)
+        .arg(status.lastProcessTimeMs, 0, 'f', 1));
+
+    if (!status.tracking) {
+        statusLabel_->setText("Tracking lost - move slowly or return to scanned area");
+    } else if (status.tileCount > 0) {
+        statusLabel_->setText(QString("Scanning: %1 tiles | Pos: (%2, %3)")
+            .arg(status.tileCount)
+            .arg(status.position.x, 0, 'f', 0)
+            .arg(status.position.y, 0, 'f', 0));
+    }
+}
+
+void MainWindow::onPipelineLiveFrame(cv::Mat frame, double worldX, double worldY, double worldW, double worldH) {
+    // Forward to GL renderer (runs in GUI thread via QueuedConnection)
+    glRenderer_->setLiveFrame(frame, worldX, worldY, worldW, worldH);
+}
+
+void MainWindow::onPipelineError(QString message) {
+    statusLabel_->setText("Pipeline error: " + message);
+}
+
+// ─── Legacy Slots ───────────────────────────────────────────────
 
 void MainWindow::onAcquisitionError(const QString& error) {
     isAcquiring_ = false;
@@ -486,8 +607,7 @@ void MainWindow::onAcquisitionError(const QString& error) {
 
 void MainWindow::updateStatusBar() {
     // Update memory usage
-    // This is a simplified version - real implementation would use platform-specific APIs
-    memoryLabel_->setText("Memory: --");
+    memoryLabel_->setText(QString("Tiles: %1").arg(pyramid_->tileCount()));
 }
 
 void MainWindow::onStageSettings() {
@@ -636,15 +756,6 @@ void MainWindow::onStartScan() {
         return;
     }
 
-    // Show scan preview
-    cv::Mat scanPreview = scanController_->generateScanPreview(preview);
-    if (!scanPreview.empty()) {
-        cv::Mat rgb;
-        cv::cvtColor(scanPreview, rgb, cv::COLOR_BGR2RGB);
-        QImage qimg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
-        scanningCanvas_->setBackground(qimg.copy(), true);
-    }
-
     // Confirm with user
     int tileCount = scanController_->getTileCount();
     auto result = QMessageBox::question(this, "Start Scan",
@@ -659,7 +770,7 @@ void MainWindow::onStartScan() {
     // Clear canvas and start scan
     canvas_->clear();
     isAcquiring_ = true;
-    centralStack_->setCurrentIndex(1);
+    centralStack_->setCurrentIndex(1); // Auto scan uses legacy canvas for now
 
     // Run scan in background thread
     QtConcurrent::run([this]() {

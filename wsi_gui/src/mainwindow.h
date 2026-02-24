@@ -13,6 +13,8 @@
 #include <auto_stage.h>
 #include <stage_config.h>
 #include <preprocess.h>
+#include <tile_pyramid.h>
+#include <stitcher_pipeline.h>
 #include <opencv2/opencv.hpp>
 #include <QtConcurrent>
 
@@ -22,6 +24,7 @@ class StageControl;
 class AcquisitionPanel;
 class ImageViewer;
 class ScanningCanvas;
+class GlTileRenderer;
 
 namespace wsi {
     class CameraAcquisition;
@@ -58,7 +61,12 @@ private slots:
     void onAcquisitionError(const QString& error);
     void onPreviewUpdated(const QImage& preview);
     void onLiveFrameUpdated(const QImage& frame, double posX, double posY, double scale);
-    void onBackgroundUpdated(const QImage& background);
+    void onBackgroundUpdated(const QImage& background, double originX, double originY, double worldScale);
+
+    // New pipeline slots
+    void onPipelineStatusUpdated(wsi::PipelineStatus status);
+    void onPipelineLiveFrame(cv::Mat frame, double worldX, double worldY, double worldW, double worldH);
+    void onPipelineError(QString message);
 
     void onStartScan();
     void onStageSettings();
@@ -76,7 +84,8 @@ private:
     // Central widgets
     QStackedWidget* centralStack_;
     ImageViewer* imageViewer_;
-    ScanningCanvas* scanningCanvas_;
+    ScanningCanvas* scanningCanvas_;     // Legacy (kept for fallback)
+    GlTileRenderer* glRenderer_;         // New OpenGL renderer
 
     // Dock widgets
     QDockWidget* cameraDock_;
@@ -96,8 +105,10 @@ private:
 
     // Core components
     std::unique_ptr<wsi::CameraAcquisition> camera_;
-    std::unique_ptr<wsi::StitchingCanvas> canvas_;
-    std::unique_ptr<wsi::ScanController> scanController_; // auto stage controller
+    std::unique_ptr<wsi::StitchingCanvas> canvas_;          // Legacy
+    std::unique_ptr<wsi::TilePyramid> pyramid_;             // New tile pyramid
+    std::unique_ptr<wsi::StitcherPipeline> pipeline_;       // New async pipeline
+    std::unique_ptr<wsi::ScanController> scanController_;   // auto stage controller
 
     // Flat-field calibration
     wsi::FlatFieldCalibration calibration_;

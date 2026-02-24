@@ -40,6 +40,20 @@ cv::Mat estimateVignette(const cv::Mat& flatFieldImage, int polynomialOrder = 4)
 // Apply vignette correction using radial polynomial model
 cv::Mat correctVignette(const cv::Mat& input, const cv::Mat& vignetteMap);
 
+// ==================== Circular FOV Cropping ====================
+
+// Detect the circular microscope field of view and return its bounding rectangle.
+// This removes the black borders around the circular eyepiece image.
+// Returns empty Rect if detection fails (frame is used as-is).
+// `brightnessThreshold` - pixels above this value are considered part of the FOV.
+// `marginPixels` - extra pixels to keep around the detected circle.
+cv::Rect detectCircularFOV(const cv::Mat& frame, int brightnessThreshold = 25, int marginPixels = 5);
+
+// Crop frame to the circular FOV bounding rectangle.
+// If cachedROI is provided and non-empty, uses it directly (fast path).
+// Otherwise detects the FOV and updates cachedROI.
+cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThreshold = 25, int marginPixels = 5);
+
 // ==================== Quality Metrics ====================
 
 // Compute Laplacian variance to estimate blur. Returns a double; lower means blurrier.

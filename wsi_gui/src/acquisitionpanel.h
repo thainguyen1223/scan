@@ -10,6 +10,7 @@
 #include <QThread>
 #include <memory>
 #include <opencv2/core.hpp>
+#include <stitcher_pipeline.h>
 
 namespace wsi {
     class CameraAcquisition;
@@ -36,7 +37,7 @@ signals:
     void error(const QString& message);
     void previewUpdated(const QImage& preview);
     void liveFrameUpdated(const QImage& frame, double posX, double posY, double scale);
-    void backgroundUpdated(const QImage& background);
+    void backgroundUpdated(const QImage& background, double originX, double originY, double worldScale);
     void requestFrame();
 
 public slots:
@@ -45,12 +46,15 @@ public slots:
     void resetCanvas();
     void setCalibration(wsi::FlatFieldCalibration* calibration);
 
+    // Update status from new StitcherPipeline (called by MainWindow)
+    void updatePipelineStatus(const wsi::PipelineStatus& status);
+
 private slots:
     void onStitchResult(bool captured, bool tooBlurry, bool notEnoughMove,
                         bool tooMuchMove, bool matchFailed,
                         double blurScore, double movement, int matchCount,
                         double posX, double posY, int tileCount);
-    void onCanvasUpdate(const QImage& preview);
+    void onCanvasUpdate(const QImage& preview, double originX, double originY, double worldScale);
     void onLiveFrame(const QImage& frame, double posX, double posY, double scale);
     void updateConfig();
 
@@ -113,7 +117,7 @@ signals:
                      bool tooMuchMove, bool matchFailed,
                      double blurScore, double movement, int matchCount,
                      double posX, double posY, int tileCount);
-    void canvasUpdated(const QImage& preview);
+    void canvasUpdated(const QImage& preview, double originX, double originY, double worldScale);
     void liveFrameReady(const QImage& frame, double posX, double posY, double scale);
     void finished();
 
@@ -125,9 +129,5 @@ private:
     QTimer* timer_ = nullptr;
     int frameSkipCounter_ = 0;
     cv::Mat lastProcessedFrame_;  // For frame difference detection (performance optimization)
-
-    // FIXED SCALE: Lock preview scale after first frame (ToupView-like behavior)
-    // This prevents shrinking when scanning larger areas
-    double initialPreviewScale_ = 1.0;
-    bool scaleInitialized_ = false;
+    cv::Rect fovROI_;             // Cached circular FOV bounding rect (auto-detected once)
 };

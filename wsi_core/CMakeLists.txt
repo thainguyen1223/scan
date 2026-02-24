@@ -12,6 +12,10 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(json)
 
+# Find Qt6 Core (needed by StitcherPipeline which inherits QObject)
+find_package(Qt6 REQUIRED COMPONENTS Core)
+set(CMAKE_AUTOMOC ON)
+
 # Find OpenCV (with optional CUDA)
 find_package(OpenCV REQUIRED)
 
@@ -73,6 +77,13 @@ set(WSI_CORE_SOURCES
     src/manual_stitcher.cpp
     src/landingmed_importer.cpp
     src/grbl_stage.cpp
+    # New pipeline (Phase 1-4)
+    src/tile_pyramid.cpp
+    src/tile_blender.cpp
+    src/phase_correlator.cpp
+    src/stitcher_pipeline.cpp
+    # Header with Q_OBJECT (must be listed for AUTOMOC)
+    include/stitcher_pipeline.h
 )
 
 # Add ToupCam source if SDK is available
@@ -92,6 +103,7 @@ if(TOUPCAM_FOUND)
 endif()
 
 target_link_libraries(wsi_core PUBLIC
+    Qt6::Core
     ${OpenCV_LIBS}
     TIFF::TIFF
     OpenSSL::SSL

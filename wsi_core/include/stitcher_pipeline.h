@@ -1,0 +1,274 @@
+#pragma once
+
+#include "tile_pyramid.h"
+#include "frame_pipeline.h"
+#include "phase_correlator.h"
+#include "tile_blender.h"
+#include "preprocess.h"
+
+#include <QObject>
+#include <opencv2/core.hpp>
+
+#include <thread>
+#include <atomic>
+#include <mutex>
+#include <vector>
+#include <functional>
+#include <chrono>
+
+namespace wsi {
+
+class CameraAcquisition;
+
+// ─── Configuration ──────────────────────────────────────────────
+struct PipelineConfig {
+    // Blur detection
+    double blurThreshold = 100.0;       // Laplacian variance (higher = sharper required)
+
+    // Movement thresholds (in full-res pixels)
+    double minMovement = 30.0;
+    double maxMovement = 500.0;
+
+    // Phase correlator
+    int phaseProcessingWidth = 512;
+    int phaseProcessingHeight = 512;
+    double phaseConfidenceThreshold = 0.15;
+
+    // Keyframe / relocalization
+    bool enableRelocalization = true;
+    int keyframeInterval = 5;           // Store keyframe every N captures
+    int maxKeyframes = 50;
+
+    // Featureless fallback (ORB)
+    bool enableORBFallback = true;
+    int orbMinMatches = 8;
+    double ransacThreshold = 3.0;
+
+    // Loop closure
+    bool enableLoopClosure = true;
+    double loopClosureRadius = 500.0;   // Pixels
+    int globalAlignmentInterval = 20;
+
+    // Exposure compensation
+    bool enableExposureCompensation = true;
+    double exposureChangeThreshold = 30.0;
+    double exposureAlpha = 0.3;
+
+    // FOV cropping — disabled by default (camera outputs full rectangular frame)
+    // Enable only if camera has circular microscope eyepiece with visible black corners
+    bool enableFOVCrop = false;
+    int fovBrightnessThreshold = 25;
+    int fovMarginPixels = 5;
+
+    // Flat-field calibration (external - caller supplies FlatFieldCalibration)
+    bool enableFlatField = false;
+
+    // Capture thread timing
+    int captureIntervalMs = 0;          // 0 = as fast as camera allows
+};
+
+// ─── Status snapshot (emitted to GUI) ───────────────────────────
+struct PipelineStatus {
+    // Position
+    cv::Point2d position{0, 0};
+
+    // Counts
+    int tileCount = 0;
+    int keyframeCount = 0;
+    int droppedFrames = 0;
+    uint64_t totalFrames = 0;
+
+    // Timing
+    double captureFps = 0.0;
+    double stitchFps = 0.0;
+    double lastProcessTimeMs = 0.0;
+
+    // Frame status
+    double blurScore = 0.0;
+    double movement = 0.0;
+    double phaseConfidence = 0.0;
+
+    // Flags
+    bool tracking = true;
+    bool featurelessArea = false;
+    bool loopClosed = false;
+    bool globalAlignmentRan = false;
+    double driftCorrection = 0.0;
+};
+
+// ─── Tile insertion event (lightweight, sent to GUI) ────────────
+struct TileInsertedEvent {
+    std::vector<TileCoord> modifiedTiles;
+    cv::Point2d worldPosition;
+};
+
+// ─── StitcherPipeline ──────────────────────────────────────────
+//
+// Async producer-consumer orchestrator.
+//
+//   Camera Thread  -->  FrameRingBuffer  -->  Stitcher Thread
+//                                                  |
+//                                            TilePyramid
+//                                                  |
+//                                          signals -> GUI
+//
+class StitcherPipeline : public QObject {
+    Q_OBJECT
+
+public:
+    explicit StitcherPipeline(TilePyramid* pyramid, QObject* parent = nullptr);
+    ~StitcherPipeline() override;
+
+    // ── Lifecycle ───────────────────────────────────────────────
+    void start(CameraAcquisition* camera);
+    void stop();
+    bool isRunning() const { return running_.load(std::memory_order_acquire); }
+
+    // ── Configuration ───────────────────────────────────────────
+    void setConfig(const PipelineConfig& cfg);
+    PipelineConfig getConfig() const;
+
+    // ── Calibration ─────────────────────────────────────────────
+    void setFlatFieldCalibration(const FlatFieldCalibration& cal);
+    bool hasFlatFieldCalibration() const;
+
+    // ── Queries (thread-safe) ───────────────────────────────────
+    cv::Point2d currentPosition() const;
+    int tileCount() const;
+    PipelineStatus lastStatus() const;
+
+    // ── Session management ──────────────────────────────────────
+    void resetSession();
+
+signals:
+    // Emitted when tiles have been inserted into the pyramid.
+    // coords are tile coordinates that changed (for texture cache invalidation).
+    void tilesInserted(TileInsertedEvent event);
+
+    // Periodic status update (~10 Hz, throttled in stitcher loop)
+    void statusUpdated(PipelineStatus status);
+
+    // Live camera frame + estimated world position (for live overlay)
+    // worldW/worldH = actual frame dimensions in world space (may differ from display frame)
+    void liveFrameReady(cv::Mat frame, double worldX, double worldY, double worldW, double worldH);
+
+    // Error reporting
+    void errorOccurred(QString message);
+
+private:
+    // ── Thread entry points ─────────────────────────────────────
+    void captureLoop();
+    void stitcherLoop();
+
+    // ── Frame processing (called from stitcher thread) ──────────
+    struct ProcessResult {
+        bool captured = false;
+        bool tooBlurry = false;
+        bool notEnoughMovement = false;
+        bool tooMuchMovement = false;
+        bool matchFailed = false;
+        bool trackingLost = false;
+        bool relocalized = false;
+        bool featurelessArea = false;
+        bool loopClosed = false;
+        bool globalAlignmentRan = false;
+        double blurScore = 0.0;
+        double movement = 0.0;
+        double phaseConfidence = 0.0;
+    };
+
+    ProcessResult processFrame(const cv::Mat& frame, bool alreadyPreprocessed = false);
+
+    // ── Internal helpers ────────────────────────────────────────
+    cv::Mat preprocessFrame(const cv::Mat& raw);
+    double computeBlurScore(const cv::Mat& gray);
+    bool tryPhaseCorrelation(const cv::Mat& current, cv::Point2d& offset, double& confidence);
+    bool tryORBFallback(const cv::Mat& current, cv::Point2d& offset, int& matchCount);
+    void insertTile(const cv::Mat& frame, const cv::Point2d& position);
+
+    // Keyframes
+    struct Keyframe {
+        cv::Mat image;          // Grayscale, processing size
+        cv::Point2d position;
+        int tileIndex = 0;
+    };
+    void storeKeyframe(const cv::Mat& frame, const cv::Point2d& position);
+    bool tryRelocalize(const cv::Mat& frame, cv::Point2d& newPosition);
+
+    // Loop closure / global alignment
+    bool detectLoopClosure(const cv::Point2d& position);
+    bool runGlobalAlignment();
+
+    // Exposure compensation
+    cv::Mat compensateExposure(const cv::Mat& frame);
+    void updateExposureReference(const cv::Mat& frame);
+
+    // ── Data ────────────────────────────────────────────────────
+    TilePyramid* pyramid_;                          // Owned externally
+    CameraAcquisition* camera_ = nullptr;           // Owned externally
+
+    FrameRingBuffer<4> ringBuffer_;
+    PhaseCorrelator correlator_;
+    TileBlender blender_;
+
+    PipelineConfig config_;
+    mutable std::mutex configMutex_;
+
+    // Threads
+    std::thread captureThread_;
+    std::thread stitcherThread_;
+    std::atomic<bool> running_{false};
+    std::atomic<bool> stopRequested_{false};
+
+    // Stitcher state (accessed only from stitcher thread)
+    cv::Mat lastFrame_;                             // Previous frame (grayscale)
+    cv::Point2d globalPosition_{0, 0};
+    int tileCount_ = 0;
+    bool hasFirstFrame_ = false;
+
+    // FOV cropping cache
+    cv::Rect fovROI_;
+
+    // Flat-field
+    FlatFieldCalibration flatField_;
+    bool hasFlatField_ = false;
+
+    // Keyframes
+    std::vector<Keyframe> keyframes_;
+    bool trackingLost_ = false;
+    int consecutiveFailures_ = 0;
+
+    // Exposure compensation
+    double referenceBrightness_ = -1.0;
+    double exposureGain_ = 1.0;
+
+    // Loop closure
+    struct PoseConstraint {
+        int fromIdx;
+        int toIdx;
+        cv::Point2d translation;
+        double weight;
+    };
+    std::vector<cv::Point2d> tilePositions_;
+    std::vector<PoseConstraint> poseConstraints_;
+    int lastGlobalAlignTile_ = 0;
+
+    // Status (written by stitcher, read by GUI via lastStatus())
+    mutable std::mutex statusMutex_;
+    PipelineStatus lastStatus_;
+
+    // FPS tracking
+    uint64_t captureFrameCount_ = 0;
+    uint64_t stitchFrameCount_ = 0;
+    std::chrono::steady_clock::time_point captureFpsStart_;
+    std::chrono::steady_clock::time_point stitchFpsStart_;
+    std::chrono::steady_clock::time_point lastStatusEmit_;
+    std::chrono::steady_clock::time_point lastLiveEmit_;  // Throttle live frame to ~30 FPS
+};
+
+} // namespace wsi
+
+// Register metatypes for cross-thread signal/slot
+Q_DECLARE_METATYPE(wsi::TileInsertedEvent)
+Q_DECLARE_METATYPE(wsi::PipelineStatus)
+Q_DECLARE_METATYPE(cv::Mat)

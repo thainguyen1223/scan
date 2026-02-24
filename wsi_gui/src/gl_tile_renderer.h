@@ -1,0 +1,189 @@
+#pragma once
+
+#include "tile_pyramid.h"
+#include "stitcher_pipeline.h"
+
+#include <QOpenGLWidget>
+#include <QOpenGLFunctions_3_3_Core>
+#include <QOpenGLShaderProgram>
+#include <QOpenGLBuffer>
+#include <QOpenGLVertexArrayObject>
+#include <QOpenGLTexture>
+#include <QTimer>
+#include <QPointF>
+#include <QElapsedTimer>
+#include <QMutex>
+
+#include <opencv2/core.hpp>
+#include <unordered_map>
+#include <list>
+#include <memory>
+#include <vector>
+
+// ═══════════════════════════════════════════════════════════════
+// GlTileRenderer - OpenGL 3.3 tile-based canvas renderer
+//
+// GPU-accelerated rendering:
+//   - Solid black background
+//   - Tile textures from TilePyramid with LRU cache
+//   - Level-of-detail selection based on zoom
+//   - Live camera frame overlay
+// ═══════════════════════════════════════════════════════════════
+
+class GlTileRenderer : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
+    Q_OBJECT
+
+public:
+    explicit GlTileRenderer(wsi::TilePyramid* pyramid, QWidget* parent = nullptr);
+    ~GlTileRenderer() override;
+
+    // ── Tile data ───────────────────────────────────────────────
+    void invalidateTiles(const std::vector<wsi::TileCoord>& coords);
+    void invalidateAllTiles();
+
+    // ── Live frame ──────────────────────────────────────────────
+    // frame: downscaled display image; worldW/worldH: actual world size (may differ)
+    void setLiveFrame(const cv::Mat& frame, double worldX, double worldY, double worldW, double worldH);
+
+    // ── View control ────────────────────────────────────────────
+    double zoom() const { return zoom_; }
+    QPointF pan() const { return pan_; }
+
+    void setFollowCamera(bool follow);
+    bool isFollowingCamera() const { return followCamera_; }
+
+    // Display options
+    void setGridVisible(bool visible);
+    void setMinimapVisible(bool visible);
+    void setTileSize(int w, int h) { tileWidth_ = w; tileHeight_ = h; }
+
+    // ── Status overlay ──────────────────────────────────────────
+    void setStatus(const wsi::PipelineStatus& status);
+
+    // ── Coordinate transform (public for external use) ──────────
+    QPointF worldToScreen(const QPointF& world) const;
+    QPointF screenToWorld(const QPointF& screen) const;
+
+public slots:
+    void zoomIn();
+    void zoomOut();
+    void fitToWindow();
+    void resetView();
+    void toggleFollowCamera();
+    void clear();
+
+    // Called when StitcherPipeline inserts tiles
+    void onTilesInserted(wsi::TileInsertedEvent event);
+
+signals:
+    void zoomChanged(double zoom);
+    void positionChanged(QPointF worldPos);
+
+protected:
+    // QOpenGLWidget overrides
+    void initializeGL() override;
+    void resizeGL(int w, int h) override;
+    void paintGL() override;
+
+    // Input events
+    void wheelEvent(QWheelEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+
+private:
+    // ── Rendering passes ────────────────────────────────────────
+    void drawTiles();
+    void drawLiveFrame();
+    void drawGrid();
+    void drawMinimap();
+    void drawStatusOverlay();
+
+    // ── Shader setup ────────────────────────────────────────────
+    void initTileShader();
+    void initQuadVAO();
+
+    // ── Texture cache (LRU) ─────────────────────────────────────
+    struct CachedTexture {
+        GLuint textureId = 0;
+        wsi::TileCoord coord;
+        bool valid = false;
+    };
+
+    GLuint getOrUploadTile(int level, int col, int row);
+    void evictLRU();
+    void uploadTexture(GLuint texId, const cv::Mat& tile);
+
+    static constexpr int MAX_CACHED_TEXTURES = 512;   // ~96 MB VRAM at 256x256 RGB
+
+    // Key for texture cache: encodes (level, col, row)
+    struct TileCacheKey {
+        int level, col, row;
+        bool operator==(const TileCacheKey& o) const {
+            return level == o.level && col == o.col && row == o.row;
+        }
+    };
+    struct TileCacheKeyHash {
+        size_t operator()(const TileCacheKey& k) const {
+            size_t h = std::hash<int>()(k.level);
+            h ^= std::hash<int>()(k.col) + 0x9e3779b9 + (h << 6) + (h >> 2);
+            h ^= std::hash<int>()(k.row) + 0x9e3779b9 + (h << 6) + (h >> 2);
+            return h;
+        }
+    };
+
+    std::unordered_map<TileCacheKey, GLuint, TileCacheKeyHash> textureCache_;
+    std::list<TileCacheKey> lruOrder_;   // Front = most recently used
+
+    void touchLRU(const TileCacheKey& key);
+    void removeFromCache(const TileCacheKey& key);
+
+    // ── Data ────────────────────────────────────────────────────
+    wsi::TilePyramid* pyramid_;
+
+    // Shaders
+    std::unique_ptr<QOpenGLShaderProgram> tileShader_;
+
+    // Quad geometry (shared by all draw calls)
+    QOpenGLVertexArrayObject quadVAO_;
+    QOpenGLBuffer quadVBO_;
+
+    // Live frame
+    cv::Mat liveFrameMat_;
+    double liveWorldX_ = 0, liveWorldY_ = 0;
+    double liveWorldW_ = 0, liveWorldH_ = 0;  // Actual world size (may differ from display frame)
+    GLuint liveTexture_ = 0;
+    bool liveTextureDirty_ = true;
+    QMutex liveFrameMutex_;
+
+    // View state
+    double zoom_ = 1.0;
+    QPointF pan_{0, 0};
+    bool panning_ = false;
+    QPoint lastMousePos_;
+
+    // Follow camera
+    bool followCamera_ = true;
+    bool hasInitialZoom_ = false;
+
+    // Display options
+    bool showGrid_ = true;
+    bool showMinimap_ = false;
+    int tileWidth_ = 640;    // For grid drawing
+    int tileHeight_ = 480;
+
+    // Status
+    wsi::PipelineStatus lastStatus_;
+
+    // Update throttle
+    QTimer* refreshTimer_ = nullptr;
+    bool needsRepaint_ = true;
+
+    // Projection matrix (ortho, updated on resize)
+    float projMatrix_[16]{};
+    void updateProjection();
+
+    // GL state
+    bool glInitialized_ = false;
+};

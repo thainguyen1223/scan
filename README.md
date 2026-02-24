@@ -7,7 +7,7 @@
 1. **Cài đặt Visual Studio 2022** (Community hoặc Professional) với **Desktop development with C++**.
 2. **Cài đặt Qt 6.10.1** và đặt biến môi trường:
    ```bat
-   set QT6_PATH=F:\Data\Qt\6.10.1\msvc2022_64
+   set QT6_PATH=C:\Qt\6.10.1\msvc2022_64
    set Qt6_DIR=%QT6_PATH%\lib\cmake\Qt6
    ```
 3. **Cài đặt OpenCV** (đã biên dịch cho MSVC). Giả sử bạn đã giải nén vào `C:\Users\Admin\Downloads\opencv\build` và thêm vào PATH:

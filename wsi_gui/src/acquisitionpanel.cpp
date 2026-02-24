@@ -23,14 +23,10 @@ void StitchWorker::start() {
     stitcher_->startSession();
     frameSkipCounter_ = 0;
 
-    // Reset scale tracking for new scan (ToupView-like fixed scale)
-    scaleInitialized_ = false;
-    initialPreviewScale_ = 1.0;
-
     // Create timer for frame processing
     // Use 16ms interval (~60fps) for ultra-smooth preview like Promicra
     timer_ = new QTimer(this);
-    timer_->setTimerType(Qt::PreciseTimer);  // Use precise timing
+    timer_->setTimerType(Qt::PreciseTimer);
     connect(timer_, &QTimer::timeout, this, &StitchWorker::processFrame);
     timer_->start(16);  // ~60 fps for smooth preview
 }
@@ -66,46 +62,26 @@ void StitchWorker::processFrame() {
         processedFrame = calibration_->apply(frame);
     }
 
+    // Crop to circular FOV (remove black borders from microscope eyepiece)
+    // The ROI is detected once on the first frame and cached for performance
+    processedFrame = wsi::cropToFOV(processedFrame, fovROI_);
+
     frameSkipCounter_++;
 
-    // === PERFORMANCE OPTIMIZATION: Separate preview from stitching ===
-    // 1. ALWAYS emit live frame for smooth preview (FAST path)
-    // 2. Only run expensive stitcher when there's actual movement (SMART path)
+    // === WORLD COORDINATE SYSTEM ===
+    // Everything uses the stitcher's global pixel coordinate system.
+    // The ScanningCanvas handles zoom/pan for display.
 
-    // Get current preview parameters (cached, fast - NO expensive operations!)
-    cv::Point2d previewOrigin;
-    double previewScale = 1.0;
-    stitcher_->getPreviewParams(previewOrigin, previewScale);
-
-    // === TOUPVIEW-LIKE FIXED SCALE ===
-    // Lock preview scale after first frame to prevent shrinking when scanning larger areas
-    // This is the key difference from auto-scaling preview
-    if (!scaleInitialized_ && previewScale > 0) {
-        initialPreviewScale_ = previewScale;
-        scaleInitialized_ = true;
-        std::cout << "Locked preview scale at: " << initialPreviewScale_ << std::endl;
-    }
-
-    // Use FIXED scale (not the dynamic one that shrinks)
-    double fixedScale = scaleInitialized_ ? initialPreviewScale_ : previewScale;
-
-    // Get current position from stitcher (fast, no processing)
+    // Get current position in WORLD coordinates (stitcher's global pixel space)
     cv::Point2d currentPos = stitcher_->getCurrentPosition();
 
-    // Calculate live frame position using FIXED scale
-    // Position is relative to origin but scale stays constant
-    double liveX = (currentPos.x - previewOrigin.x) * fixedScale;
-    double liveY = (currentPos.y - previewOrigin.y) * fixedScale;
+    // Live frame position = current position in world coords
+    double liveX = currentPos.x;
+    double liveY = currentPos.y;
 
-    // Calculate the SIZE the live frame should be using FIXED scale
-    // This keeps the camera frame the same size regardless of how much area is scanned
-    double targetWidth = processedFrame.cols * fixedScale;
-    double targetHeight = processedFrame.rows * fixedScale;
-
-    // Downscale live frame for display (performance), but track original size
+    // Downscale live frame for display performance
     cv::Mat liveSmall;
     if (processedFrame.cols > 800) {
-        // Downscale to ~800px width for smoother display
         double displayScale = 800.0 / processedFrame.cols;
         cv::resize(processedFrame, liveSmall, cv::Size(), displayScale, displayScale, cv::INTER_LINEAR);
     } else {
@@ -116,23 +92,19 @@ void StitchWorker::processFrame() {
     cv::cvtColor(liveSmall, rgb, cv::COLOR_BGR2RGB);
     QImage liveImg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
 
-    // Scale factor to make liveSmall display at targetWidth x targetHeight
-    // liveFrameScale = targetSize / actualSize
-    double liveFrameScale = targetWidth / liveSmall.cols;
+    // liveFrameScale: multiply QImage pixel dimensions by this to get WORLD dimensions
+    // e.g., if camera is 2048px and we display at 800px, scale = 2048/800 = 2.56
+    double liveFrameScale = static_cast<double>(processedFrame.cols) / liveSmall.cols;
 
-    // Emit live frame with correct scale to match tile size in preview
+    // Emit live frame with WORLD position and scale
     emit liveFrameReady(liveImg.copy(), liveX, liveY, liveFrameScale);
 
     // === SMART STITCHING: Only process when there's likely movement ===
-    // Check frame difference using fast downscaled comparison
     bool shouldProcess = false;
 
     if (lastProcessedFrame_.empty()) {
-        // First frame - always process
         shouldProcess = true;
     } else if (frameSkipCounter_ >= 3) {
-        // Throttle: ~20fps for stitching (every 3rd frame at 60fps input)
-        // This keeps canvas smooth while avoiding CPU overload
         shouldProcess = true;
     }
 
@@ -141,8 +113,6 @@ void StitchWorker::processFrame() {
 
     if (shouldProcess) {
         frameSkipCounter_ = 0;
-
-        // Store frame for next comparison (clone to avoid reference issues)
         lastProcessedFrame_ = processedFrame.clone();
 
         // Process frame through stitcher (EXPENSIVE but only when needed)
@@ -150,16 +120,25 @@ void StitchWorker::processFrame() {
 
         // Update canvas preview when tile is captured
         if (lastResult.captured) {
-            // Use LARGE maxSize to prevent preview shrinking (ToupView-like)
-            // 8000px allows scanning large areas without losing detail
-            cv::Mat preview = stitcher_->getCachedPreview(previewOrigin, previewScale, 8000);
+            cv::Point2d previewOrigin;
+            double previewScale = 1.0;
+            cv::Mat preview = stitcher_->getCachedPreview(previewOrigin, previewScale, 4000);
 
             if (!preview.empty()) {
+                // worldScale: multiply preview pixels by this to get world pixels
+                double worldScale = 1.0 / previewScale;
+
+                std::cout << "[BG] origin=(" << previewOrigin.x << "," << previewOrigin.y
+                          << ") previewScale=" << previewScale
+                          << " worldScale=" << worldScale
+                          << " imgSize=" << preview.cols << "x" << preview.rows
+                          << " tiles=" << lastResult.tileCount << std::endl;
+
                 cv::Mat previewRgb;
                 cv::cvtColor(preview, previewRgb, cv::COLOR_BGR2RGB);
                 QImage qimg(previewRgb.data, previewRgb.cols, previewRgb.rows,
                             static_cast<int>(previewRgb.step), QImage::Format_RGB888);
-                emit canvasUpdated(qimg.copy());
+                emit canvasUpdated(qimg.copy(), previewOrigin.x, previewOrigin.y, worldScale);
             }
         }
     }
@@ -325,20 +304,7 @@ void AcquisitionPanel::startScanning() {
     }
 
     // Configure camera for optimal scanning (like Promicra: exposure < 1ms)
-    // This reduces motion blur during manual stage movement
     configureForScanning();
-
-    // Reset stitcher state for fresh scan (important!)
-    if (stitcher_) {
-        stitcher_->reset();
-    }
-
-    // Clear canvas for new scan
-    if (canvas_) {
-        canvas_->clear();
-        // Note: ScanningCanvas (Qt widget) has followCamera_ = true by default
-        // This wsi::StitchingCanvas is the core stitching class, not the display widget
-    }
 
     // Reset display
     tilesLabel_->setText("0");
@@ -357,22 +323,10 @@ void AcquisitionPanel::startScanning() {
 
     updateStatusDisplay("Scanning... Move the stage slowly", "#4CAF50");
 
-    // Create worker and thread
-    workerThread_ = new QThread();
-    worker_ = new StitchWorker(camera_, stitcher_.get());
-    worker_->setCalibration(calibration_);
-    worker_->moveToThread(workerThread_);
-
-    connect(workerThread_, &QThread::started, worker_, &StitchWorker::start);
-    connect(worker_, &StitchWorker::finished, workerThread_, &QThread::quit);
-    connect(worker_, &StitchWorker::finished, worker_, &StitchWorker::deleteLater);
-    connect(workerThread_, &QThread::finished, workerThread_, &QThread::deleteLater);
-
-    connect(worker_, &StitchWorker::resultReady, this, &AcquisitionPanel::onStitchResult);
-    connect(worker_, &StitchWorker::canvasUpdated, this, &AcquisitionPanel::onCanvasUpdate);
-    connect(worker_, &StitchWorker::liveFrameReady, this, &AcquisitionPanel::onLiveFrame);
-
-    workerThread_->start();
+    // NOTE: The new StitcherPipeline (owned by MainWindow) handles all frame
+    // capture and stitching. We do NOT create a StitchWorker thread here.
+    // MainWindow::onAcquisitionStarted() will start the pipeline when it
+    // receives our started() signal.
 
     emit started();
 }
@@ -382,22 +336,18 @@ void AcquisitionPanel::stopScanning() {
 
     isRunning_ = false;
 
+    // Legacy StitchWorker cleanup (if it was used)
     if (worker_) {
         worker_->stop();
     }
-
-    // Wait for thread to finish with proper timeout handling
     if (workerThread_ && workerThread_->isRunning()) {
         workerThread_->quit();
         if (!workerThread_->wait(2000)) {
-            // Thread didn't finish in time, force terminate
             qWarning() << "Worker thread did not finish in time, terminating...";
             workerThread_->terminate();
             workerThread_->wait(500);
         }
     }
-
-    // Clean up (deleteLater will handle actual deletion)
     worker_ = nullptr;
     workerThread_ = nullptr;
 
@@ -413,6 +363,7 @@ void AcquisitionPanel::stopScanning() {
 
     updateStatusDisplay("Stopped", "white");
 
+    // MainWindow::onAcquisitionCompleted() will stop the pipeline
     emit completed();
 }
 
@@ -484,11 +435,11 @@ void AcquisitionPanel::onStitchResult(bool captured, bool tooBlurry, bool notEno
     }
 }
 
-void AcquisitionPanel::onCanvasUpdate(const QImage& preview) {
+void AcquisitionPanel::onCanvasUpdate(const QImage& preview, double originX, double originY, double worldScale) {
     // Emit the preview for MainWindow to update background
     if (!preview.isNull()) {
         emit previewUpdated(preview);
-        emit backgroundUpdated(preview);
+        emit backgroundUpdated(preview, originX, originY, worldScale);
     }
 }
 
@@ -503,6 +454,33 @@ void AcquisitionPanel::setCalibration(wsi::FlatFieldCalibration* calibration) {
     calibration_ = calibration;
     if (worker_) {
         worker_->setCalibration(calibration);
+    }
+}
+
+void AcquisitionPanel::updatePipelineStatus(const wsi::PipelineStatus& status) {
+    // Update UI from pipeline status (replaces StitchWorker's resultReady signal)
+    blurLabel_->setText(QString::number(status.blurScore, 'f', 1));
+    blurLabel_->setStyleSheet(status.blurScore > blurThreshold_->value()
+        ? "QLabel { color: #4CAF50; }" : "QLabel { color: #f44336; }");
+
+    movementLabel_->setText(QString::number(status.movement, 'f', 1) + " px");
+    movementLabel_->setStyleSheet("QLabel { color: #4CAF50; }");
+
+    matchesLabel_->setText(QString("conf: %1").arg(status.phaseConfidence, 0, 'f', 2));
+    matchesLabel_->setStyleSheet(status.phaseConfidence > 0.15
+        ? "QLabel { color: #4CAF50; }" : "QLabel { color: #f44336; }");
+
+    positionLabel_->setText(QString("(%1, %2)")
+        .arg(status.position.x, 0, 'f', 0)
+        .arg(status.position.y, 0, 'f', 0));
+    tilesLabel_->setText(QString::number(status.tileCount));
+
+    if (!status.tracking) {
+        updateStatusDisplay("Tracking lost - move slowly", "#f44336");
+    } else if (status.tileCount > 0) {
+        updateStatusDisplay(QString("Scanning: %1 tiles | %2ms")
+            .arg(status.tileCount)
+            .arg(status.lastProcessTimeMs, 0, 'f', 1), "#4CAF50");
     }
 }
 

@@ -12,13 +12,18 @@ class ScanningCanvas : public QWidget {
 public:
     explicit ScanningCanvas(QWidget* parent = nullptr);
 
-    // Set the stitched background image
-    // If autoFit is true, automatically fit to window when background changes
+    // Set the stitched background image (legacy, origin at 0,0, 1:1 scale)
     void setBackground(const QImage& image, bool autoFit = false);
 
-    // Set live camera frame, position, and scale factor
-    // previewScale: how much the preview is scaled down (1.0 = no scale, 0.5 = half size)
-    void setLiveFrame(const QImage& frame, const QPointF& position, double previewScale = 1.0);
+    // Set background with world coordinate transform
+    // originX/Y: where the background's top-left corner is in world coordinates
+    // worldScale: multiply bg pixel coords by this to get world coordinates
+    void setBackgroundWorld(const QImage& image, double originX, double originY, double worldScale);
+
+    // Set live camera frame in WORLD coordinates
+    // position: top-left corner of the frame in world coordinates (stitcher global pixels)
+    // frameScale: multiply QImage pixel dimensions by this to get WORLD dimensions
+    void setLiveFrame(const QImage& frame, const QPointF& position, double frameScale = 1.0);
 
     // Set current scanning position (for indicator)
     void setCurrentPosition(const QPointF& pos);
@@ -70,8 +75,12 @@ private:
     // Images
     QImage background_;
     QImage liveFrame_;
-    QPointF liveFramePos_;
-    double liveFrameScale_ = 1.0;  // Preview scale for correct live frame sizing
+    QPointF liveFramePos_;       // Live frame position in WORLD coordinates
+    double liveFrameScale_ = 1.0;  // Multiply QImage pixels by this to get WORLD size
+
+    // Background world transform
+    QPointF bgOrigin_{0, 0};     // Background top-left in world coordinates
+    double bgWorldScale_ = 1.0;  // Multiply bg pixels by this to get world coordinates
 
     // View state
     double zoom_ = 1.0;

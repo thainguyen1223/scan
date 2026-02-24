@@ -49,6 +49,7 @@ set(SOURCES
     src/calibrationdialog.cpp
     src/imageviewer.cpp
     src/scanningcanvas.cpp
+    src/gl_tile_renderer.cpp
 )
 
 # Header files
@@ -62,6 +63,7 @@ set(HEADERS
     src/calibrationdialog.h
     src/imageviewer.h
     src/scanningcanvas.h
+    src/gl_tile_renderer.h
 )
 
 # Add stage settings dialog only if SerialPort is available

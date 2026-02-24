@@ -359,6 +359,7 @@ void CameraPreview::updatePreview() {
 
     cv::Mat frame;
     if (camera_->grabFrame(frame) && !frame.empty()) {
+        // Show raw frame (no FOV crop in preview - stitching pipeline handles that separately)
         QImage img = matToQImage(frame);
         QPixmap pixmap = QPixmap::fromImage(img);
         pixmap = pixmap.scaled(previewLabel_->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);

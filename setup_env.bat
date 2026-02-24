@@ -6,7 +6,7 @@ echo.
 
 :: IMPORTANT: Edit these paths to match your installation
 :: Qt6 installation path
-set QT6_PATH=F:\Data\Qt\6.10.1\msvc2022_64
+set QT6_PATH=C:\Qt\6.10.2\msvc2022_64
 
 :: OpenCV installation path
 set OPENCV_PATH=C:\Users\Admin\Downloads\opencv\build

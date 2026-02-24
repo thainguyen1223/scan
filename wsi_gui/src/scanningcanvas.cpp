@@ -53,6 +53,8 @@ void ScanningCanvas::scheduleUpdate() {
 void ScanningCanvas::setBackground(const QImage& image, bool autoFit) {
     bool wasEmpty = background_.isNull();
     background_ = image;
+    bgOrigin_ = QPointF(0, 0);
+    bgWorldScale_ = 1.0;
     minimapDirty_ = true;  // Invalidate minimap cache
 
     // Auto-fit view when first background is set or when requested
@@ -63,39 +65,47 @@ void ScanningCanvas::setBackground(const QImage& image, bool autoFit) {
     scheduleUpdate();
 }
 
-void ScanningCanvas::setLiveFrame(const QImage& frame, const QPointF& position, double previewScale) {
+void ScanningCanvas::setBackgroundWorld(const QImage& image, double originX, double originY, double worldScale) {
+    background_ = image;
+    bgOrigin_ = QPointF(originX, originY);
+    bgWorldScale_ = worldScale;
+    minimapDirty_ = true;
+
+    scheduleUpdate();
+}
+
+void ScanningCanvas::setLiveFrame(const QImage& frame, const QPointF& position, double frameScale) {
     liveFrame_ = frame;
-    liveFramePos_ = position;
-    liveFrameScale_ = previewScale;  // Store scale for correct live frame sizing
+    liveFramePos_ = position;       // Position in WORLD coordinates
+    liveFrameScale_ = frameScale;   // QImage pixels * frameScale = WORLD pixels
 
     // Add to scan path if moved significantly (reduced frequency for performance)
     if (scanPath_.isEmpty() ||
-        QLineF(scanPath_.last(), position).length() > 20) {  // Increased threshold
+        QLineF(scanPath_.last(), position).length() > 50) {  // World coords threshold
         scanPath_.append(position);
-        // Keep path reasonable size for performance
-        if (scanPath_.size() > 500) {  // Reduced max path length
+        if (scanPath_.size() > 500) {
             scanPath_.removeFirst();
         }
     }
 
-    // Follow camera mode: auto-pan to keep live frame centered, but FIXED zoom
+    // Follow camera mode: auto-pan to keep live frame centered
     if (followCamera_ && !liveFrame_.isNull()) {
-        // Calculate center of live frame in world coordinates
-        QPointF frameCenter = position + QPointF(
-            (frame.width() * previewScale) / 2.0,
-            (frame.height() * previewScale) / 2.0
-        );
+        // Frame size in WORLD coordinates
+        double frameWorldW = frame.width() * frameScale;
+        double frameWorldH = frame.height() * frameScale;
+
+        // Center of live frame in world coordinates
+        QPointF frameCenter = position + QPointF(frameWorldW / 2.0, frameWorldH / 2.0);
 
         // Set pan to center the frame on screen
         pan_ = QPointF(-frameCenter.x(), -frameCenter.y());
 
-        // Keep zoom FIXED at 0.35 (35%) - comfortable default view
-        // User can manually zoom/pan to see other areas using mouse
+        // Set initial zoom so camera frame fills ~60% of window width
         if (!hasInitialZoom_) {
-            zoom_ = 0.35;  // Start at 35% zoom for overview
+            zoom_ = (width() * 0.6) / frameWorldW;
+            zoom_ = std::max(0.1, std::min(2.0, zoom_));
             hasInitialZoom_ = true;
         }
-        // Don't change zoom_ after initial setup - keeps view stable like reference software
     }
 
     scheduleUpdate();
@@ -151,9 +161,12 @@ void ScanningCanvas::paintEvent(QPaintEvent* event) {
     }
 
     // Draw background (stitched image) on top of grid
+    // Background is mapped to world coordinates using bgOrigin_ and bgWorldScale_
     if (!background_.isNull()) {
-        QPointF topLeft = worldToScreen(QPointF(0, 0));
-        QSizeF scaledSize(background_.width() * zoom_, background_.height() * zoom_);
+        QPointF topLeft = worldToScreen(bgOrigin_);
+        // bg pixels * bgWorldScale_ = world size, then * zoom_ = screen size
+        QSizeF scaledSize(background_.width() * bgWorldScale_ * zoom_,
+                          background_.height() * bgWorldScale_ * zoom_);
         painter.drawImage(QRectF(topLeft, scaledSize), background_);
     }
 
@@ -284,9 +297,8 @@ void ScanningCanvas::drawGrid(QPainter& painter) {
 
 void ScanningCanvas::drawLiveFrame(QPainter& painter) {
     QPointF screenPos = worldToScreen(liveFramePos_);
-    // Use FIXED scale for live frame - don't shrink when scanning wider areas
-    // liveFrame_ was already downscaled by acquisitionpanel, so use liveFrameScale_ to upscale back
-    // But DON'T multiply by previewScale - keep live frame at constant size like ToupView
+    // liveFrameScale_ converts QImage pixels to WORLD pixels
+    // zoom_ converts WORLD pixels to SCREEN pixels
     QSizeF scaledSize(liveFrame_.width() * liveFrameScale_ * zoom_,
                       liveFrame_.height() * liveFrameScale_ * zoom_);
     QRectF frameRect(screenPos, scaledSize);
@@ -332,17 +344,22 @@ void ScanningCanvas::drawMinimap(QPainter& painter) {
     painter.setPen(QPen(Qt::white, 1));
     painter.drawRect(mapRect);
 
-    // Calculate scale to fit background in minimap
     if (background_.isNull()) return;
 
-    double scaleX = (mapWidth - 4.0) / background_.width();
-    double scaleY = (mapHeight - 4.0) / background_.height();
+    // Background world size
+    double worldW = background_.width() * bgWorldScale_;
+    double worldH = background_.height() * bgWorldScale_;
+
+    // Scale to fit world area in minimap
+    double scaleX = (mapWidth - 4.0) / worldW;
+    double scaleY = (mapHeight - 4.0) / worldH;
     double scale = std::min(scaleX, scaleY);
 
     // Use cached minimap background for performance
-    QSize targetSize(background_.width() * scale, background_.height() * scale);
+    int targetW = static_cast<int>(worldW * scale);
+    int targetH = static_cast<int>(worldH * scale);
+    QSize targetSize(targetW, targetH);
     if (minimapDirty_ || cachedMinimapBg_.isNull() || cachedMinimapSize_ != targetSize) {
-        // Rebuild cache only when background changes
         cachedMinimapBg_ = background_.scaled(
             targetSize,
             Qt::KeepAspectRatio,
@@ -356,13 +373,13 @@ void ScanningCanvas::drawMinimap(QPainter& painter) {
     int bgY = margin + 2 + (mapHeight - 4 - cachedMinimapBg_.height()) / 2;
     painter.drawImage(bgX, bgY, cachedMinimapBg_);
 
-    // Draw current view rectangle
+    // Draw current view rectangle (world coords -> minimap coords)
     QPointF topLeftWorld = screenToWorld(QPointF(0, 0));
     QPointF bottomRightWorld = screenToWorld(QPointF(width(), height()));
 
     QRectF viewRect(
-        bgX + topLeftWorld.x() * scale,
-        bgY + topLeftWorld.y() * scale,
+        bgX + (topLeftWorld.x() - bgOrigin_.x()) * scale,
+        bgY + (topLeftWorld.y() - bgOrigin_.y()) * scale,
         (bottomRightWorld.x() - topLeftWorld.x()) * scale,
         (bottomRightWorld.y() - topLeftWorld.y()) * scale
     );
@@ -373,11 +390,13 @@ void ScanningCanvas::drawMinimap(QPainter& painter) {
 
     // Draw live frame position in minimap
     if (!liveFrame_.isNull()) {
+        double liveWorldW = liveFrame_.width() * liveFrameScale_;
+        double liveWorldH = liveFrame_.height() * liveFrameScale_;
         QRectF liveRect(
-            bgX + liveFramePos_.x() * scale,
-            bgY + liveFramePos_.y() * scale,
-            liveFrame_.width() * scale,
-            liveFrame_.height() * scale
+            bgX + (liveFramePos_.x() - bgOrigin_.x()) * scale,
+            bgY + (liveFramePos_.y() - bgOrigin_.y()) * scale,
+            liveWorldW * scale,
+            liveWorldH * scale
         );
         painter.setPen(QPen(liveFrameBorder_, 2));
         painter.drawRect(liveRect);
@@ -401,10 +420,15 @@ void ScanningCanvas::fitToWindow() {
         zoom_ = 1.0;
         pan_ = QPointF(0, 0);
     } else {
-        double scaleX = width() / static_cast<double>(background_.width());
-        double scaleY = height() / static_cast<double>(background_.height());
+        // Background world size
+        double worldW = background_.width() * bgWorldScale_;
+        double worldH = background_.height() * bgWorldScale_;
+        double scaleX = width() / worldW;
+        double scaleY = height() / worldH;
         zoom_ = std::min(scaleX, scaleY) * 0.9;
-        pan_ = QPointF(-background_.width() / 2.0, -background_.height() / 2.0);
+        // Center on background center in world coords
+        QPointF bgCenter = bgOrigin_ + QPointF(worldW / 2.0, worldH / 2.0);
+        pan_ = QPointF(-bgCenter.x(), -bgCenter.y());
     }
     update();
 }
@@ -418,12 +442,11 @@ void ScanningCanvas::resetView() {
 void ScanningCanvas::setFollowCamera(bool follow) {
     followCamera_ = follow;
     if (follow) {
-        // Re-center on current live frame position
+        // Re-center on current live frame position (world coordinates)
         if (!liveFrame_.isNull()) {
-            QPointF frameCenter = liveFramePos_ + QPointF(
-                (liveFrame_.width() * liveFrameScale_) / 2.0,
-                (liveFrame_.height() * liveFrameScale_) / 2.0
-            );
+            double frameWorldW = liveFrame_.width() * liveFrameScale_;
+            double frameWorldH = liveFrame_.height() * liveFrameScale_;
+            QPointF frameCenter = liveFramePos_ + QPointF(frameWorldW / 2.0, frameWorldH / 2.0);
             pan_ = QPointF(-frameCenter.x(), -frameCenter.y());
         }
     }
