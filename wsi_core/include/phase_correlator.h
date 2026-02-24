@@ -55,7 +55,7 @@ private:
     cv::Point cachedPeakLoc_{-1, -1};  // Track last peak location to invalidate mask
     cv::Ptr<cv::CLAHE> clahe_;          // Cached CLAHE for local contrast enhancement
     cv::Size processingSize_{1024, 1024};
-    double confidenceThreshold_ = 0.35;
+    double confidenceThreshold_ = 0.20;
     double referenceScale_ = 1.0;
 };
 

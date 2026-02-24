@@ -23,7 +23,7 @@ class CameraAcquisition;
 // ─── Configuration ──────────────────────────────────────────────
 struct PipelineConfig {
     // Blur detection
-    double blurThreshold = 150.0;       // Laplacian variance (higher = sharper required)
+    double blurThreshold = 100.0;       // Laplacian variance (higher = sharper required)
 
     // Movement thresholds (in full-res pixels)
     double minMovement = 30.0;
@@ -32,7 +32,7 @@ struct PipelineConfig {
     // Phase correlator
     int phaseProcessingWidth = 1024;
     int phaseProcessingHeight = 1024;
-    double phaseConfidenceThreshold = 0.35;
+    double phaseConfidenceThreshold = 0.20;
 
     // Keyframe / relocalization
     bool enableRelocalization = true;
