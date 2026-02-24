@@ -104,7 +104,7 @@ private:
     // Feather mask cache
     cv::Mat featherMask_;
     cv::Size lastMaskSize_;
-    int featherBorder_ = 32;
+    int featherBorder_ = 200;   // ~8% of typical 2448px frame → hides 3-5px alignment errors
     cv::Mat getFeatherMask(cv::Size size);
 
     // Per-level tile storage
