@@ -26,37 +26,37 @@ cv::Mat PhaseCorrelator::prepareFrame(const cv::Mat& frame, double& scale) {
         gray = frame;
     }
 
-    // Calculate scale to fit processing size
-    double scaleX = static_cast<double>(processingSize_.width) / gray.cols;
-    double scaleY = static_cast<double>(processingSize_.height) / gray.rows;
-    scale = std::min(scaleX, scaleY);
+    cv::Mat processed;
 
-    // Resize to processing size
-    cv::Mat resized;
-    if (std::abs(scale - 1.0) > 0.01) {
-        cv::resize(gray, resized, processingSize_, 0, 0, cv::INTER_AREA);
-    } else {
-        // Pad or crop to exact processing size
-        resized = cv::Mat::zeros(processingSize_, CV_8UC1);
-        int copyW = std::min(gray.cols, processingSize_.width);
-        int copyH = std::min(gray.rows, processingSize_.height);
-        gray(cv::Rect(0, 0, copyW, copyH)).copyTo(resized(cv::Rect(0, 0, copyW, copyH)));
+    if (gray.cols >= processingSize_.width && gray.rows >= processingSize_.height) {
+        // CENTER CROP at full resolution — eliminates scale-up error.
+        // Resize (2448→512) makes 1px error at 512px = 4.8px at full-res.
+        // Center crop keeps scale=1.0 so translation is returned in exact full-res pixels.
+        int cx = (gray.cols - processingSize_.width) / 2;
+        int cy = (gray.rows - processingSize_.height) / 2;
+        processed = gray(cv::Rect(cx, cy, processingSize_.width, processingSize_.height)).clone();
         scale = 1.0;
+    } else {
+        // Frame is smaller than processing window — resize up (rare, non-ToupCam)
+        double scaleX = static_cast<double>(processingSize_.width) / gray.cols;
+        double scaleY = static_cast<double>(processingSize_.height) / gray.rows;
+        scale = std::min(scaleX, scaleY);
+        cv::resize(gray, processed, processingSize_, 0, 0, cv::INTER_LINEAR);
     }
 
     // Zero out very dark pixels (circular FOV black border exclusion)
     // Prevents the black ring around microscope eyepiece from polluting the correlation
-    cv::threshold(resized, resized, 15, 255, cv::THRESH_TOZERO);
+    cv::threshold(processed, processed, 15, 255, cv::THRESH_TOZERO);
 
     // Apply CLAHE for enhanced local contrast — improves correlation on low-contrast areas
     if (!clahe_) {
         clahe_ = cv::createCLAHE(2.0, cv::Size(8, 8));
     }
-    clahe_->apply(resized, resized);
+    clahe_->apply(processed, processed);
 
     // Convert to float
     cv::Mat floatImg;
-    resized.convertTo(floatImg, CV_64F);
+    processed.convertTo(floatImg, CV_64F);
 
     // Apply Hanning window to reduce edge effects
     if (hanningWindow_.empty() || hanningWindow_.size() != processingSize_) {
