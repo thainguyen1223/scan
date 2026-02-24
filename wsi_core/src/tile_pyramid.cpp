@@ -134,6 +134,9 @@ std::vector<TileCoord> TilePyramid::insertIntoLevel0(const cv::Mat& image, int w
     if (worldX < 0) startCol = (worldX - TILE_SIZE + 1) / TILE_SIZE;
     if (worldY < 0) startRow = (worldY - TILE_SIZE + 1) / TILE_SIZE;
 
+    // Pre-compute feather mask once (not guarded — only called from stitcher thread)
+    cv::Mat fullMask = getFeatherMask(image.size());
+
     for (int col = startCol; col <= endCol; ++col) {
         for (int row = startRow; row <= endRow; ++row) {
             // Tile bounds in world coordinates
@@ -162,47 +165,62 @@ std::vector<TileCoord> TilePyramid::insertIntoLevel0(const cv::Mat& image, int w
             if (srcX < 0 || srcY < 0 || srcX + intW > image.cols || srcY + intH > image.rows) continue;
             if (dstX < 0 || dstY < 0 || dstX + intW > TILE_SIZE || dstY + intH > TILE_SIZE) continue;
 
-            // Get or create tile
-            TileData& td = getOrCreateTile(0, col, row);
-
-            // Extract source region
             cv::Mat srcRegion = image(cv::Rect(srcX, srcY, intW, intH));
+            cv::Mat maskRegion = fullMask(cv::Rect(srcX, srcY, intW, intH));
 
-            // Blend into tile
-            cv::Mat dstRegion = td.pixels(cv::Rect(dstX, dstY, intW, intH));
+            // ── Step 1: Read existing tile under BRIEF shared lock ──────────
+            // Clone data so blending can happen without holding the lock.
+            cv::Mat tilePixels;
+            bool tileExisted;
+            {
+                std::shared_lock<std::shared_mutex> rlock(mutex_);
+                uint64_t key = encodeKey(col, row);
+                auto it = levels_[0].find(key);
+                tileExisted = (it != levels_[0].end() && !it->second.pixels.empty());
+                if (tileExisted)
+                    tilePixels = it->second.pixels.clone();
+                else
+                    tilePixels = cv::Mat::zeros(TILE_SIZE, TILE_SIZE, CV_8UC3);
+            }
 
-            // Fast empty check: sample center pixel first, only do full cv::sum to confirm
+            // ── Step 2: Blend on local copy — NO LOCK ───────────────────────
+            cv::Mat dstRegion = tilePixels(cv::Rect(dstX, dstY, intW, intH));
+
+            // Fast empty check: center pixel, then full sum only if needed
             const uchar* cPx = dstRegion.ptr<uchar>(intH / 2) + (intW / 2) * 3;
             bool dstEmpty = (cPx[0] == 0 && cPx[1] == 0 && cPx[2] == 0);
             if (dstEmpty) {
-                cv::Scalar dstSum = cv::sum(dstRegion);
-                dstEmpty = (dstSum[0] + dstSum[1] + dstSum[2]) < 1.0;
+                cv::Scalar s = cv::sum(dstRegion);
+                dstEmpty = (s[0] + s[1] + s[2]) < 1.0;
             }
 
             if (dstEmpty) {
                 srcRegion.copyTo(dstRegion);
             } else {
-                // Simple feather blend at edges
-                cv::Mat fullMask = getFeatherMask(image.size());
-                cv::Mat maskRegion = fullMask(cv::Rect(srcX, srcY, intW, intH));
-
                 for (int y = 0; y < intH; ++y) {
                     const uchar* sp = srcRegion.ptr<uchar>(y);
                     uchar* dp = dstRegion.ptr<uchar>(y);
                     const float* mp = maskRegion.ptr<float>(y);
-
                     for (int x = 0; x < intW; ++x) {
-                        float a = mp[x];
+                        float a  = mp[x];
                         float ia = 1.0f - a;
                         int i = x * 3;
-                        dp[i + 0] = static_cast<uchar>(sp[i + 0] * a + dp[i + 0] * ia);
-                        dp[i + 1] = static_cast<uchar>(sp[i + 1] * a + dp[i + 1] * ia);
-                        dp[i + 2] = static_cast<uchar>(sp[i + 2] * a + dp[i + 2] * ia);
+                        dp[i+0] = static_cast<uchar>(sp[i+0]*a + dp[i+0]*ia);
+                        dp[i+1] = static_cast<uchar>(sp[i+1]*a + dp[i+1]*ia);
+                        dp[i+2] = static_cast<uchar>(sp[i+2]*a + dp[i+2]*ia);
                     }
                 }
             }
 
-            td.dirty = true;
+            // ── Step 3: Write result under BRIEF unique lock ─────────────────
+            {
+                std::unique_lock<std::shared_mutex> wlock(mutex_);
+                TileData& td = getOrCreateTile(0, col, row);
+                tilePixels.copyTo(td.pixels);
+                td.dirty = true;
+                boundsDirty_ = true;
+            }
+
             modified.push_back({0, col, row});
         }
     }
@@ -218,7 +236,6 @@ std::vector<TileCoord> TilePyramid::generatePyramidLevel(int sourceLevel, const 
     // Collect unique parent tile coordinates
     std::set<uint64_t> parentKeys;
     for (const auto& tc : modifiedTiles) {
-        // Each 2x2 block of source tiles maps to one parent tile
         int parentCol = (tc.col >= 0) ? tc.col / 2 : (tc.col - 1) / 2;
         int parentRow = (tc.row >= 0) ? tc.row / 2 : (tc.row - 1) / 2;
         parentKeys.insert(encodeKey(parentCol, parentRow));
@@ -228,34 +245,39 @@ std::vector<TileCoord> TilePyramid::generatePyramidLevel(int sourceLevel, const 
         int parentCol, parentRow;
         decodeKey(pkey, parentCol, parentRow);
 
-        // Create parent tile by downsampling 2x2 block of source tiles
+        // ── Step 1: Read 2×2 source tiles under BRIEF shared lock ───────────
         cv::Mat combined(TILE_SIZE * 2, TILE_SIZE * 2, CV_8UC3, cv::Scalar(0, 0, 0));
-
-        int baseCol = parentCol * 2;
-        int baseRow = parentRow * 2;
-
         bool hasAnyTile = false;
-        for (int dy = 0; dy < 2; ++dy) {
-            for (int dx = 0; dx < 2; ++dx) {
-                int srcCol = baseCol + dx;
-                int srcRow = baseRow + dy;
-                uint64_t srcKey = encodeKey(srcCol, srcRow);
-
-                auto it = levels_[sourceLevel].find(srcKey);
-                if (it != levels_[sourceLevel].end() && !it->second.pixels.empty()) {
-                    cv::Rect roi(dx * TILE_SIZE, dy * TILE_SIZE, TILE_SIZE, TILE_SIZE);
-                    it->second.pixels.copyTo(combined(roi));
-                    hasAnyTile = true;
+        {
+            std::shared_lock<std::shared_mutex> rlock(mutex_);
+            int baseCol = parentCol * 2;
+            int baseRow = parentRow * 2;
+            for (int dy = 0; dy < 2; ++dy) {
+                for (int dx = 0; dx < 2; ++dx) {
+                    uint64_t srcKey = encodeKey(baseCol + dx, baseRow + dy);
+                    auto it = levels_[sourceLevel].find(srcKey);
+                    if (it != levels_[sourceLevel].end() && !it->second.pixels.empty()) {
+                        cv::Rect roi(dx * TILE_SIZE, dy * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+                        it->second.pixels.copyTo(combined(roi));
+                        hasAnyTile = true;
+                    }
                 }
             }
         }
 
         if (!hasAnyTile) continue;
 
-        // Downsample to TILE_SIZE x TILE_SIZE
-        TileData& parentTd = getOrCreateTile(targetLevel, parentCol, parentRow);
-        cv::resize(combined, parentTd.pixels, cv::Size(TILE_SIZE, TILE_SIZE), 0, 0, cv::INTER_AREA);
-        parentTd.dirty = true;
+        // ── Step 2: Downsample — NO LOCK ────────────────────────────────────
+        cv::Mat thumbnail;
+        cv::resize(combined, thumbnail, cv::Size(TILE_SIZE, TILE_SIZE), 0, 0, cv::INTER_AREA);
+
+        // ── Step 3: Write parent tile under BRIEF unique lock ────────────────
+        {
+            std::unique_lock<std::shared_mutex> wlock(mutex_);
+            TileData& parentTd = getOrCreateTile(targetLevel, parentCol, parentRow);
+            thumbnail.copyTo(parentTd.pixels);
+            parentTd.dirty = true;
+        }
 
         parentModified.push_back({targetLevel, parentCol, parentRow});
     }
@@ -266,9 +288,9 @@ std::vector<TileCoord> TilePyramid::generatePyramidLevel(int sourceLevel, const 
 std::vector<TileCoord> TilePyramid::insertImage(const cv::Mat& image, int worldX, int worldY) {
     if (image.empty()) return {};
 
-    std::unique_lock<std::shared_mutex> lock(mutex_);
-
-    // Insert into level 0
+    // No global lock: per-tile locking is handled inside insertIntoLevel0
+    // and generatePyramidLevel. This allows the renderer to acquire shared
+    // locks between tile writes instead of being blocked for the full 10-15ms.
     std::vector<TileCoord> allModified = insertIntoLevel0(image, worldX, worldY);
 
     // Generate pyramid levels incrementally
@@ -279,7 +301,6 @@ std::vector<TileCoord> TilePyramid::insertImage(const cv::Mat& image, int worldX
         currentModified = std::move(parentModified);
     }
 
-    boundsDirty_ = true;
     return allModified;
 }
 
