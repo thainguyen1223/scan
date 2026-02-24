@@ -44,6 +44,16 @@ cv::Mat PhaseCorrelator::prepareFrame(const cv::Mat& frame, double& scale) {
         scale = 1.0;
     }
 
+    // Zero out very dark pixels (circular FOV black border exclusion)
+    // Prevents the black ring around microscope eyepiece from polluting the correlation
+    cv::threshold(resized, resized, 15, 255, cv::THRESH_TOZERO);
+
+    // Apply CLAHE for enhanced local contrast — improves correlation on low-contrast areas
+    if (!clahe_) {
+        clahe_ = cv::createCLAHE(2.0, cv::Size(8, 8));
+    }
+    clahe_->apply(resized, resized);
+
     // Convert to float
     cv::Mat floatImg;
     resized.convertTo(floatImg, CV_64F);

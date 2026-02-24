@@ -1,6 +1,7 @@
 #pragma once
 
 #include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
 
 namespace wsi {
 
@@ -52,8 +53,9 @@ private:
     cv::Mat referenceDFT_;
     cv::Mat confidenceMask_;    // Cached mask for confidence calculation (reused each frame)
     cv::Point cachedPeakLoc_{-1, -1};  // Track last peak location to invalidate mask
-    cv::Size processingSize_{512, 512};
-    double confidenceThreshold_ = 0.15;
+    cv::Ptr<cv::CLAHE> clahe_;          // Cached CLAHE for local contrast enhancement
+    cv::Size processingSize_{1024, 1024};
+    double confidenceThreshold_ = 0.35;
     double referenceScale_ = 1.0;
 };
 

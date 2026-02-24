@@ -17,7 +17,7 @@ namespace wsi {
 StitcherPipeline::StitcherPipeline(TilePyramid* pyramid, QObject* parent)
     : QObject(parent)
     , pyramid_(pyramid)
-    , blender_(32)
+    , blender_(12)
 {
     qRegisterMetaType<TileInsertedEvent>("TileInsertedEvent");
     qRegisterMetaType<PipelineStatus>("PipelineStatus");
