@@ -23,25 +23,25 @@ class CameraAcquisition;
 // ─── Configuration ──────────────────────────────────────────────
 struct PipelineConfig {
     // Blur detection
-    double blurThreshold = 100.0;       // Laplacian variance (higher = sharper required)
+    double blurThreshold = 25.0;        // Laplacian variance (lower = more forgiving)
 
     // Movement thresholds (in full-res pixels)
-    double minMovement = 30.0;
-    double maxMovement = 500.0;
+    double minMovement = 15.0;          // Denser overlap like ToupView Pro-Scan
+    double maxMovement = 800.0;
 
-    // Phase correlator
+    // Phase correlator — center-crop approach, full-res pixels
     int phaseProcessingWidth = 512;
     int phaseProcessingHeight = 512;
-    double phaseConfidenceThreshold = 0.20;
+    double phaseConfidenceThreshold = 0.12;  // Lower threshold for circular FOV
 
     // Keyframe / relocalization
     bool enableRelocalization = true;
-    int keyframeInterval = 5;           // Store keyframe every N captures
-    int maxKeyframes = 50;
+    int keyframeInterval = 3;           // More frequent keyframes for robustness
+    int maxKeyframes = 100;
 
     // Featureless fallback (ORB)
     bool enableORBFallback = true;
-    int orbMinMatches = 8;
+    int orbMinMatches = 6;              // Lower for better fallback recovery
     double ransacThreshold = 3.0;
 
     // Loop closure
@@ -54,11 +54,11 @@ struct PipelineConfig {
     double exposureChangeThreshold = 30.0;
     double exposureAlpha = 0.3;
 
-    // FOV cropping — disabled by default (camera outputs full rectangular frame)
-    // Enable only if camera has circular microscope eyepiece with visible black corners
-    bool enableFOVCrop = false;
+    // FOV cropping — bounding rectangle of circular eyepiece FOV.
+    // Removes dead black bands but keeps the full circular content.
+    bool enableFOVCrop = true;
     int fovBrightnessThreshold = 25;
-    int fovMarginPixels = 5;
+    int fovMarginPixels = 3;            // Tighter margin for more usable area
 
     // Flat-field calibration (external - caller supplies FlatFieldCalibration)
     bool enableFlatField = false;
@@ -228,6 +228,7 @@ private:
 
     // FOV cropping cache
     cv::Rect fovROI_;
+    bool fovMaskSet_ = false;       // True after FOV mask sent to TilePyramid
 
     // Flat-field
     FlatFieldCalibration flatField_;

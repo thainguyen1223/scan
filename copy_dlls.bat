@@ -28,7 +28,7 @@ copy "%VENDOR_QT%\bin\Qt6MultimediaWidgets.dll" "%GUI_TARGET%\"
 copy "%VENDOR_QT%\bin\Qt6OpenGL.dll" "%GUI_TARGET%\"
 copy "%VENDOR_QT%\bin\Qt6OpenGLWidgets.dll" "%GUI_TARGET%\"
 copy "%VENDOR_QT%\bin\Qt6Network.dll" "%GUI_TARGET%\"
-copy "%VENDOR_QT%\bin\Qt6SerialPort.dll" "%GUI_TARGET%\" 2>nul
+copy "%VENDOR_QT%\bin\Qt6SerialPort.dll" "%GUI_TARGET%\" >nul 2>&1
 copy "%VENDOR_QT%\bin\Qt6Concurrent.dll" "%GUI_TARGET%\"
 
 echo Copying Qt6 plugins for GUI...
@@ -36,7 +36,7 @@ if not exist "%GUI_TARGET%\platforms" mkdir "%GUI_TARGET%\platforms"
 copy "%VENDOR_QT%\plugins\platforms\qwindows.dll" "%GUI_TARGET%\platforms\"
 
 if not exist "%GUI_TARGET%\styles" mkdir "%GUI_TARGET%\styles"
-copy "%VENDOR_QT%\plugins\styles\qwindowsvistastyle.dll" "%GUI_TARGET%\styles\" 2>nul
+copy "%VENDOR_QT%\plugins\styles\qwindowsvistastyle.dll" "%GUI_TARGET%\styles\" >nul 2>&1
 
 if not exist "%GUI_TARGET%\multimedia" mkdir "%GUI_TARGET%\multimedia"
 copy "%VENDOR_QT%\plugins\multimedia\*.dll" "%GUI_TARGET%\multimedia\" 2>nul

@@ -107,6 +107,17 @@ private:
     int featherBorder_ = 200;   // ~8% of typical 2448px frame → hides 3-5px alignment errors
     cv::Mat getFeatherMask(cv::Size size);
 
+    // Circular FOV mask (set once after first FOV detection)
+    cv::Mat fovMask_;
+    cv::Mat combinedMask_;          // featherMask_ * fovMask_ (cached)
+    cv::Size combinedMaskSize_;
+public:
+    // Set circular FOV alpha mask. Called once by StitcherPipeline after
+    // first successful FOV crop. The mask is CV_32F, same size as cropped
+    // frames, values 0.0 (black corners) to 1.0 (inside circle).
+    void setFOVMask(const cv::Mat& mask);
+private:
+
     // Per-level tile storage
     std::array<std::unordered_map<uint64_t, TileData>, MAX_LEVELS> levels_;
 

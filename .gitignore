@@ -78,6 +78,7 @@ Desktop.ini
 *.temp
 *.log
 nul
+tmpclaude-*
 
 # Large binary files
 *.tif

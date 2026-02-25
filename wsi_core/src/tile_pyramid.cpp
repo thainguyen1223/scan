@@ -21,6 +21,14 @@ TilePyramid::TilePyramid() {
 
 TilePyramid::~TilePyramid() {}
 
+void TilePyramid::setFOVMask(const cv::Mat& mask) {
+    if (mask.empty() || mask.type() != CV_32F) return;
+    fovMask_ = mask.clone();
+    // Invalidate combined mask cache so it gets rebuilt on next use
+    combinedMask_ = cv::Mat();
+    combinedMaskSize_ = cv::Size();
+}
+
 int TilePyramid::selectLevel(double zoom) {
     if (zoom >= 1.0) return 0;
     int level = static_cast<int>(std::floor(-std::log2(zoom)));
@@ -137,6 +145,23 @@ std::vector<TileCoord> TilePyramid::insertIntoLevel0(const cv::Mat& image, int w
     // Pre-compute feather mask once (not guarded — only called from stitcher thread)
     cv::Mat fullMask = getFeatherMask(image.size());
 
+    // Combine feather mask with circular FOV mask if available.
+    // This gives each pixel a weight that accounts for BOTH:
+    //   - distance from rectangular tile edge (feather)
+    //   - distance from circular FOV boundary (FOV mask)
+    // Black corner pixels get weight ~0 and are effectively skipped.
+    cv::Mat combinedMask;
+    if (!fovMask_.empty() && fovMask_.size() == image.size()) {
+        // Cache the combined mask (same for every frame)
+        if (combinedMask_.empty() || combinedMaskSize_ != image.size()) {
+            combinedMask_ = fullMask.mul(fovMask_);
+            combinedMaskSize_ = image.size();
+        }
+        combinedMask = combinedMask_;
+    } else {
+        combinedMask = fullMask;
+    }
+
     for (int col = startCol; col <= endCol; ++col) {
         for (int row = startRow; row <= endRow; ++row) {
             // Tile bounds in world coordinates
@@ -166,7 +191,7 @@ std::vector<TileCoord> TilePyramid::insertIntoLevel0(const cv::Mat& image, int w
             if (dstX < 0 || dstY < 0 || dstX + intW > TILE_SIZE || dstY + intH > TILE_SIZE) continue;
 
             cv::Mat srcRegion = image(cv::Rect(srcX, srcY, intW, intH));
-            cv::Mat maskRegion = fullMask(cv::Rect(srcX, srcY, intW, intH));
+            cv::Mat maskRegion = combinedMask(cv::Rect(srcX, srcY, intW, intH));
 
             // ── Step 1: Read existing tile under BRIEF shared lock ──────────
             // Clone data so blending can happen without holding the lock.
@@ -186,28 +211,35 @@ std::vector<TileCoord> TilePyramid::insertIntoLevel0(const cv::Mat& image, int w
             // ── Step 2: Blend on local copy — NO LOCK ───────────────────────
             cv::Mat dstRegion = tilePixels(cv::Rect(dstX, dstY, intW, intH));
 
-            // Fast empty check: center pixel, then full sum only if needed
-            const uchar* cPx = dstRegion.ptr<uchar>(intH / 2) + (intW / 2) * 3;
-            bool dstEmpty = (cPx[0] == 0 && cPx[1] == 0 && cPx[2] == 0);
-            if (dstEmpty) {
-                cv::Scalar s = cv::sum(dstRegion);
-                dstEmpty = (s[0] + s[1] + s[2]) < 1.0;
-            }
+            // Per-pixel alpha-compositing with combined feather+FOV mask.
+            // This handles:
+            //   - FOV corners (alpha ≈ 0): skipped entirely, no black written
+            //   - First write over empty dst: direct copy (no dimming)
+            //   - Overlap with existing content: smooth feather+FOV blending
+            for (int y = 0; y < intH; ++y) {
+                const uchar* sp = srcRegion.ptr<uchar>(y);
+                uchar* dp       = dstRegion.ptr<uchar>(y);
+                const float* mp = maskRegion.ptr<float>(y);
+                for (int x = 0; x < intW; ++x) {
+                    float alpha = mp[x];
+                    if (alpha < 0.01f) continue;    // FOV corner → skip
 
-            if (dstEmpty) {
-                srcRegion.copyTo(dstRegion);
-            } else {
-                for (int y = 0; y < intH; ++y) {
-                    const uchar* sp = srcRegion.ptr<uchar>(y);
-                    uchar* dp = dstRegion.ptr<uchar>(y);
-                    const float* mp = maskRegion.ptr<float>(y);
-                    for (int x = 0; x < intW; ++x) {
-                        float a  = mp[x];
-                        float ia = 1.0f - a;
-                        int i = x * 3;
-                        dp[i+0] = static_cast<uchar>(sp[i+0]*a + dp[i+0]*ia);
-                        dp[i+1] = static_cast<uchar>(sp[i+1]*a + dp[i+1]*ia);
-                        dp[i+2] = static_cast<uchar>(sp[i+2]*a + dp[i+2]*ia);
+                    int i = x * 3;
+
+                    // Is destination pixel empty (never written)?
+                    bool dstPxEmpty = (dp[i] == 0 && dp[i+1] == 0 && dp[i+2] == 0);
+
+                    if (dstPxEmpty) {
+                        // First write: copy source directly, no dimming
+                        dp[i+0] = sp[i+0];
+                        dp[i+1] = sp[i+1];
+                        dp[i+2] = sp[i+2];
+                    } else {
+                        // Overlap: alpha-blend with combined weight
+                        float ia = 1.0f - alpha;
+                        dp[i+0] = static_cast<uchar>(sp[i+0] * alpha + dp[i+0] * ia);
+                        dp[i+1] = static_cast<uchar>(sp[i+1] * alpha + dp[i+1] * ia);
+                        dp[i+2] = static_cast<uchar>(sp[i+2] * alpha + dp[i+2] * ia);
                     }
                 }
             }

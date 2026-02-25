@@ -165,7 +165,7 @@ AcquisitionPanel::AcquisitionPanel(wsi::CameraAcquisition* camera, wsi::Stitchin
 {
     // Create ManualStitcher with ToupView-like config for smooth real-time scanning
     wsi::ManualStitcherConfig config;
-    config.blurThreshold = 50.0;         // Lower threshold - more forgiving
+    config.blurThreshold = 25.0;         // Lower threshold - more forgiving
     config.minMovement = 50.0;           // Higher movement = less overlap = faster stitching
     config.maxMovement = 500.0;          // Limit max movement for stable matching
     config.featureMinMatches = 8;        // Require more matches for stable alignment
@@ -196,23 +196,23 @@ void AcquisitionPanel::setupUI() {
     auto* settingsLayout = new QFormLayout(settingsGroup);
 
     blurThreshold_ = new QDoubleSpinBox();
-    blurThreshold_->setRange(10.0, 500.0);
-    blurThreshold_->setValue(50.0);
-    blurThreshold_->setToolTip("Blur detection threshold (lower = more forgiving, requires fast exposure < 1ms)");
+    blurThreshold_->setRange(5.0, 500.0);
+    blurThreshold_->setValue(25.0);
+    blurThreshold_->setToolTip("Blur detection threshold (lower = more forgiving)");
     settingsLayout->addRow("Blur Threshold:", blurThreshold_);
 
     minMovement_ = new QDoubleSpinBox();
     minMovement_->setRange(5.0, 200.0);
-    minMovement_->setValue(50.0);  // Default 50px for stable matching
+    minMovement_->setValue(15.0);  // Dense overlap like ToupView Pro-Scan
     minMovement_->setSuffix(" px");
-    minMovement_->setToolTip("Minimum movement to capture new tile (50-100px recommended)");
+    minMovement_->setToolTip("Minimum movement to capture new tile (15-50px recommended)");
     settingsLayout->addRow("Min Movement:", minMovement_);
 
     maxMovement_ = new QDoubleSpinBox();
-    maxMovement_->setRange(100.0, 1500.0);
-    maxMovement_->setValue(500.0);  // Lower max for stable matching
+    maxMovement_->setRange(100.0, 2000.0);
+    maxMovement_->setValue(800.0);
     maxMovement_->setSuffix(" px");
-    maxMovement_->setToolTip("Maximum movement per frame (500px recommended for stable stitching)");
+    maxMovement_->setToolTip("Maximum movement per frame (800px for natural hand scanning)");
     settingsLayout->addRow("Max Movement:", maxMovement_);
 
     minMatches_ = new QSpinBox();
@@ -455,6 +455,16 @@ void AcquisitionPanel::setCalibration(wsi::FlatFieldCalibration* calibration) {
     if (worker_) {
         worker_->setCalibration(calibration);
     }
+}
+
+wsi::PipelineConfig AcquisitionPanel::toPipelineConfig() const {
+    wsi::PipelineConfig cfg;  // starts with optimized defaults
+    cfg.blurThreshold = blurThreshold_->value();
+    cfg.minMovement   = minMovement_->value();
+    cfg.maxMovement   = maxMovement_->value();
+    // All other settings (phase correlator, FOV crop, keyframes, etc.)
+    // use the optimized defaults from PipelineConfig struct
+    return cfg;
 }
 
 void AcquisitionPanel::updatePipelineStatus(const wsi::PipelineStatus& status) {

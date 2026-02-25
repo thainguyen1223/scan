@@ -723,12 +723,25 @@ void GlTileRenderer::wheelEvent(QWheelEvent* event) {
 
     double factor = event->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15;
     double oldZoom = zoom_;
-    zoom_ *= factor;
-    zoom_ = std::max(0.01, std::min(10.0, zoom_));
+    double newZoom = zoom_ * factor;
+    newZoom = std::max(0.01, std::min(10.0, newZoom));
 
-    // Zoom towards mouse position
-    QPointF mouseWorld = screenToWorld(event->position());
-    pan_ = pan_ - mouseWorld * (1.0 - oldZoom / zoom_);
+    // Zoom towards mouse position:
+    // The world point under the cursor must remain at the same screen position.
+    //   screen = (world + pan) * zoom + viewportCenter
+    //   world  = (screen - viewportCenter) / zoom - pan
+    // Require worldBefore == worldAfter  =>
+    //   (screen - vc) / oldZoom - oldPan == (screen - vc) / newZoom - newPan
+    //   newPan = oldPan + (screen - vc) * (1/newZoom - 1/oldZoom)
+    QPointF screenPos = event->position();
+    double sx = screenPos.x() - width()  / 2.0;
+    double sy = screenPos.y() - height() / 2.0;
+
+    pan_ = QPointF(
+        pan_.x() + sx * (1.0 / newZoom - 1.0 / oldZoom),
+        pan_.y() + sy * (1.0 / newZoom - 1.0 / oldZoom)
+    );
+    zoom_ = newZoom;
 
     emit zoomChanged(zoom_);
     needsRepaint_ = true;

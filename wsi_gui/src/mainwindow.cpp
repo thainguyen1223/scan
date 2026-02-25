@@ -519,6 +519,15 @@ void MainWindow::onAcquisitionStarted() {
             pipeline_->setFlatFieldCalibration(calibration_);
         }
 
+        // Sync GUI settings → PipelineConfig so the pipeline uses the
+        // same thresholds the user sees in AcquisitionPanel spinboxes.
+        {
+            wsi::PipelineConfig cfg = acquisitionPanel_->toPipelineConfig();
+            // Preserve calibration flag set above
+            if (calibration_.isValid()) cfg.enableFlatField = true;
+            pipeline_->setConfig(cfg);
+        }
+
         // Reset and start
         pipeline_->resetSession();
         pipeline_->start(camera_.get());

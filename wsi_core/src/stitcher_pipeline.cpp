@@ -90,6 +90,7 @@ void StitcherPipeline::resetSession() {
     tileCount_ = 0;
     hasFirstFrame_ = false;
     fovROI_ = cv::Rect();
+    fovMaskSet_ = false;
     keyframes_.clear();
     trackingLost_ = false;
     consecutiveFailures_ = 0;
@@ -217,29 +218,29 @@ void StitcherPipeline::stitcherLoop() {
         double processMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
         // Emit live frame for canvas overlay — throttled to 30 FPS
-        // Use rawFrame (same as Camera Preview) so both views look identical.
-        // Adjust position by -fovROI offset so the frame aligns with inserted tiles.
+        // Use the CROPPED (preprocessed) frame so the live overlay matches
+        // the rectangular tiles and doesn't show circular black borders.
         static constexpr int CANVAS_OFFSET = 50000;
         auto nowLive = std::chrono::steady_clock::now();
         double sinceLastLive = std::chrono::duration<double, std::milli>(nowLive - lastLiveEmit_).count();
         if (sinceLastLive >= 33.0) {
-            // World dimensions = raw frame size
-            double worldW = rawFrame.cols;
-            double worldH = rawFrame.rows;
+            // World dimensions = cropped frame size (same as inserted tiles)
+            double worldW = preprocessed.cols;
+            double worldH = preprocessed.rows;
 
-            // Position: offset by -fovROI to align raw frame with stitched tiles
-            // (tiles are placed based on cropped frame coords; raw frame extends further left/up)
-            double liveX = globalPosition_.x + CANVAS_OFFSET - (fovROI_.empty() ? 0 : fovROI_.x);
-            double liveY = globalPosition_.y + CANVAS_OFFSET - (fovROI_.empty() ? 0 : fovROI_.y);
+            // Position: tiles are placed at globalPosition + CANVAS_OFFSET;
+            // the live frame uses the same coordinate space.
+            double liveX = globalPosition_.x + CANVAS_OFFSET;
+            double liveY = globalPosition_.y + CANVAS_OFFSET;
 
             // Downscale display frame to max 1024 on longest side
             cv::Mat displayFrame;
-            int maxDim = std::max(rawFrame.cols, rawFrame.rows);
+            int maxDim = std::max(preprocessed.cols, preprocessed.rows);
             if (maxDim > 1024) {
                 double s = 1024.0 / maxDim;
-                cv::resize(rawFrame, displayFrame, cv::Size(), s, s, cv::INTER_AREA);
+                cv::resize(preprocessed, displayFrame, cv::Size(), s, s, cv::INTER_AREA);
             } else {
-                displayFrame = rawFrame;
+                displayFrame = preprocessed;
             }
 
             emit liveFrameReady(displayFrame, liveX, liveY, worldW, worldH);
@@ -384,11 +385,21 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
     // 7. Check movement thresholds
     if (result.movement < cfg.minMovement) {
         result.notEnoughMovement = true;
-        // Still update reference for better tracking (reference stays recent)
+        // Do NOT update correlator reference here — we need to accumulate
+        // movement since the last captured tile.  The reference stays at the
+        // last-captured frame so successive small movements add up until
+        // the threshold is reached.
         return result;
     }
     if (result.movement > cfg.maxMovement) {
         result.tooMuchMovement = true;
+        // Update reference & position so we can recover once the user slows down
+        // (otherwise the reference becomes stale and nothing ever matches again)
+        globalPosition_.x += offset.x;
+        globalPosition_.y += offset.y;
+        correlator_.setReference(frame);
+        lastFrame_ = gray.clone();
+        consecutiveFailures_ = 0;
         return result;
     }
 
@@ -446,6 +457,16 @@ cv::Mat StitcherPipeline::preprocessFrame(const cv::Mat& raw) {
 
     if (cfg.enableFOVCrop) {
         frame = cropToFOV(frame, fovROI_, cfg.fovBrightnessThreshold, cfg.fovMarginPixels);
+
+        // After first successful FOV detection, generate a circular alpha
+        // mask and set it on the tile pyramid. This mask ensures smooth
+        // blending at the circular FOV boundary (no seam artifacts).
+        if (!fovMaskSet_ && !fovROI_.empty()) {
+            cv::Mat fovMask = generateCircularFOVMask(
+                cv::Size(fovROI_.width, fovROI_.height), 50);
+            pyramid_->setFOVMask(fovMask);
+            fovMaskSet_ = true;
+        }
     }
 
     // Flat-field correction

@@ -54,6 +54,12 @@ cv::Rect detectCircularFOV(const cv::Mat& frame, int brightnessThreshold = 25, i
 // Otherwise detects the FOV and updates cachedROI.
 cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThreshold = 25, int marginPixels = 5);
 
+// Generate a soft circular alpha mask for the cropped FOV frame.
+// The mask is 1.0 inside the circle, fades to 0.0 at the circle edge
+// over `softBorder` pixels using smoothstep, and is 0.0 in the corners.
+// This prevents circular FOV black corners from causing seam artifacts.
+cv::Mat generateCircularFOVMask(cv::Size frameSize, int softBorder = 50);
+
 // ==================== Quality Metrics ====================
 
 // Compute Laplacian variance to estimate blur. Returns a double; lower means blurrier.

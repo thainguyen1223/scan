@@ -430,20 +430,17 @@ cv::Rect detectCircularFOV(const cv::Mat& frame, int brightnessThreshold, int ma
     float radius;
     cv::minEnclosingCircle(contours[maxIdx], center, radius);
 
-    // Calculate the INSCRIBED rectangle inside the circle
-    // For a circle with radius r, the largest inscribed square has side = r * sqrt(2)
-    // We use a slightly smaller factor (0.95 * sqrt(2)/2 ≈ 0.671) to ensure
-    // NO black pixels remain at corners, with a small safety margin
-    double insetFactor = 0.68;  // ~96% of theoretical max (sqrt(2)/2 = 0.707)
-    int halfW = static_cast<int>(radius * insetFactor);
-    int halfH = static_cast<int>(radius * insetFactor);
-
-    // Build the inscribed rectangle centered on the circle
+    // Use the BOUNDING RECTANGLE of the circle.
+    // This keeps 100% of the circular FOV content (no content lost).
+    // Small black triangles at corners are OK — the feather-blended
+    // tile insertion and the phase correlator's THRESH_TOZERO both
+    // handle black pixels gracefully.
     int cx = static_cast<int>(center.x);
     int cy = static_cast<int>(center.y);
+    int halfR = static_cast<int>(radius);
 
-    cv::Rect roi(cx - halfW + marginPixels, cy - halfH + marginPixels,
-                 2 * halfW - 2 * marginPixels, 2 * halfH - 2 * marginPixels);
+    cv::Rect roi(cx - halfR + marginPixels, cy - halfR + marginPixels,
+                 2 * halfR - 2 * marginPixels, 2 * halfR - 2 * marginPixels);
 
     // Clamp to frame bounds
     roi.x = std::max(0, roi.x);
@@ -476,6 +473,41 @@ cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThres
     }
 
     return frame(cachedROI).clone();
+}
+
+cv::Mat generateCircularFOVMask(cv::Size frameSize, int softBorder) {
+    // The cropped frame is the bounding rectangle of a circle, so the
+    // circle is centered at (w/2, h/2) with radius = min(w,h)/2.
+    // We create a soft-edge mask: 1.0 inside the circle, smooth fade
+    // to 0.0 at the edge over `softBorder` pixels, 0.0 in corners.
+    cv::Mat mask(frameSize, CV_32F, cv::Scalar(0.0f));
+
+    float cx = frameSize.width  / 2.0f;
+    float cy = frameSize.height / 2.0f;
+    float radius = std::min(cx, cy);
+    float innerRadius = radius - static_cast<float>(softBorder);
+    if (innerRadius < radius * 0.5f) {
+        innerRadius = radius * 0.5f;  // Don't let soft border eat more than half the circle
+    }
+
+    for (int y = 0; y < frameSize.height; ++y) {
+        float* row = mask.ptr<float>(y);
+        float dy = static_cast<float>(y) - cy;
+        for (int x = 0; x < frameSize.width; ++x) {
+            float dx = static_cast<float>(x) - cx;
+            float dist = std::sqrt(dx * dx + dy * dy);
+
+            if (dist <= innerRadius) {
+                row[x] = 1.0f;
+            } else if (dist < radius) {
+                float t = (radius - dist) / static_cast<float>(softBorder);
+                row[x] = t * t * (3.0f - 2.0f * t);  // smoothstep
+            }
+            // else 0.0f (default)
+        }
+    }
+
+    return mask;
 }
 
 } // namespace wsi

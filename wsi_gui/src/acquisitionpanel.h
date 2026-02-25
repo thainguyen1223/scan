@@ -49,6 +49,9 @@ public slots:
     // Update status from new StitcherPipeline (called by MainWindow)
     void updatePipelineStatus(const wsi::PipelineStatus& status);
 
+    // Return a PipelineConfig populated from the current GUI spinbox values
+    wsi::PipelineConfig toPipelineConfig() const;
+
 private slots:
     void onStitchResult(bool captured, bool tooBlurry, bool notEnoughMove,
                         bool tooMuchMove, bool matchFailed,
