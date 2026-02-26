@@ -349,7 +349,8 @@ public:
                 return;
             }
 
-            std::string baseUrl = "http://" + config_.host + ":" + std::to_string(config_.port) + basePath;
+            std::string displayHost = (config_.host == "0.0.0.0") ? "localhost" : config_.host;
+            std::string baseUrl = "http://" + displayHost + ":" + std::to_string(config_.port) + basePath;
             std::string json = generateInfoJson(it->second, baseUrl);
 
             res.set_header("Content-Type", "application/ld+json");
@@ -574,7 +575,8 @@ void IIIFServer::run() {
     impl_->setupRoutes();
     impl_->running_ = true;
 
-    std::cout << "IIIF Server starting on http://" << impl_->config_.host
+    std::string displayHost = (impl_->config_.host == "0.0.0.0") ? "localhost" : impl_->config_.host;
+    std::cout << "IIIF Server starting on http://" << displayHost
               << ":" << impl_->config_.port << impl_->config_.basePath << std::endl;
 
     impl_->server_->listen(impl_->config_.host, impl_->config_.port);
@@ -586,7 +588,8 @@ void IIIFServer::start() {
     impl_->running_ = true;
 
     impl_->serverThread_ = std::thread([this]() {
-        std::cout << "IIIF Server starting on http://" << impl_->config_.host
+        std::string displayHost = (impl_->config_.host == "0.0.0.0") ? "localhost" : impl_->config_.host;
+        std::cout << "IIIF Server starting on http://" << displayHost
                   << ":" << impl_->config_.port << impl_->config_.basePath << std::endl;
         impl_->server_->listen(impl_->config_.host, impl_->config_.port);
         impl_->running_ = false;

@@ -82,17 +82,23 @@ Giao diện sẽ hiển thị, cho phép bạn quét, ghép ảnh và lưu OME�
 ### 4.2. Máy chủ IIIF (web viewer)
 
 ```bat
-cd wsi_core\iiif_server
-uvicorn server:app --host 127.0.0.1 --port 8000
+cd build_tmp\Release   :: hoặc cd build\Release nếu dùng build_release.bat
+wsi_server.exe
 ```
 
-Mở trình duyệt và truy cập:
+Hoặc chỉ định thư mục ảnh:
+
+```bat
+wsi_server.exe -d D:\path\to\images
+```
+
+Server sẽ tự quét thư mục `wsi_core\test` nếu không chỉ định file. Mở trình duyệt và truy cập:
 
 ```
-http://localhost:8000
+http://localhost:8080
 ```
 
-Hoặc mở file `index.html` trong cùng thư mục để xem ảnh qua **OpenSeadragon**.
+Xem ảnh qua giao diện **OpenSeadragon** tích hợp sẵn.
 
 ## 5. Kiểm tra nhanh
 

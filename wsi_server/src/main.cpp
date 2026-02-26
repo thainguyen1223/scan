@@ -111,9 +111,12 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    // For display purposes, show localhost instead of 0.0.0.0
+    std::string displayHost = (config.host == "0.0.0.0") ? "localhost" : config.host;
+
     std::cout << "\nRegistered " << images.size() << " image(s).\n";
-    std::cout << "Viewer URL: http://" << config.host << ":" << config.port << "/\n";
-    std::cout << "IIIF Base:  http://" << config.host << ":" << config.port << config.basePath << "/\n\n";
+    std::cout << "Viewer URL: http://" << displayHost << ":" << config.port << "/\n";
+    std::cout << "IIIF Base:  http://" << displayHost << ":" << config.port << config.basePath << "/\n\n";
 
     for (const auto& id : images) {
         std::cout << "  - " << id << ": " << config.basePath << "/" << id << "/info.json\n";
