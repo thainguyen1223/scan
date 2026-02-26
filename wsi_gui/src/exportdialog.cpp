@@ -1,5 +1,6 @@
 #include "exportdialog.h"
 #include <stitching_canvas.h>
+#include <tile_pyramid.h>
 #include <ome_tiff_writer.h>
 
 #include <QVBoxLayout>
@@ -10,7 +11,18 @@
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QImageWriter>
+#include <QStandardPaths>
+#include <QDir>
+#include <QDateTime>
 #include <opencv2/imgcodecs.hpp>
+
+ExportDialog::ExportDialog(wsi::TilePyramid* pyramid, QWidget* parent)
+    : QDialog(parent), pyramid_(pyramid)
+{
+    setWindowTitle("Export Image");
+    setMinimumWidth(400);
+    setupUI();
+}
 
 ExportDialog::ExportDialog(wsi::StitchingCanvas* canvas, QWidget* parent)
     : QDialog(parent), canvas_(canvas)
@@ -29,6 +41,16 @@ void ExportDialog::setupUI() {
 
     auto* pathRow = new QHBoxLayout();
     pathEdit_ = new QLineEdit();
+
+    // Set default export directory only (user chooses filename and format)
+    QString defaultDir = "D:/Backup/DELL/ABT/PathoCam/wsi_core/test";
+    QDir dir(defaultDir);
+    if (!dir.exists()) {
+        dir.mkpath(".");
+    }
+    pathEdit_->setText(defaultDir + "/");
+    pathEdit_->setPlaceholderText("Choose output path via Browse...");
+
     auto* browseBtn = new QPushButton("Browse...");
     pathRow->addWidget(pathEdit_, 1);
     pathRow->addWidget(browseBtn);
@@ -85,7 +107,9 @@ void ExportDialog::onBrowse() {
         default: filter = "All Files (*)"; break;
     }
 
-    QString path = QFileDialog::getSaveFileName(this, "Export As", QString(), filter);
+    QString path = QFileDialog::getSaveFileName(this, "Export As",
+        pathEdit_->text().isEmpty() ? "D:/Backup/DELL/ABT/PathoCam/wsi_core/test" : pathEdit_->text(),
+        filter);
     if (!path.isEmpty()) {
         pathEdit_->setText(path);
     }
@@ -117,45 +141,89 @@ void ExportDialog::onExport() {
         pathEdit_->setText(path);
     }
 
+    // Ensure output directory exists
+    QDir outDir = QFileInfo(path).absoluteDir();
+    if (!outDir.exists()) {
+        outDir.mkpath(".");
+    }
+
     std::string outputPath = path.toStdString();
     int levels = pyramidLevels_->value();
 
-    // Export based on selected format
-    switch (formatCombo_->currentIndex()) {
-        case 0:  // BigTIFF
-            success = wsi::writeOmeTiff(outputPath, *canvas_, levels);
-            break;
-        case 1:  // PNG
-        case 2:  // JPEG
-        {
-            // Export as simple image using OpenCV
-            cv::Mat image = canvas_->exportLevel(0);
-            if (!image.empty()) {
-                // Convert BGR to RGB for correct color display in standard viewers
-                cv::Mat rgbImage;
-                cv::cvtColor(image, rgbImage, cv::COLOR_BGR2RGB);
-
-                std::vector<int> params;
-                if (formatCombo_->currentIndex() == 2) {
-                    params.push_back(cv::IMWRITE_JPEG_QUALITY);
-                    params.push_back(95);  // High quality JPEG
-                } else {
-                    params.push_back(cv::IMWRITE_PNG_COMPRESSION);
-                    params.push_back(6);  // Balanced compression
+    // Use TilePyramid if available (new pipeline), else fall back to StitchingCanvas
+    if (pyramid_) {
+        // TilePyramid-based export
+        switch (formatCombo_->currentIndex()) {
+            case 0:  // BigTIFF
+                success = wsi::writeOmeTiffFromPyramid(outputPath, *pyramid_, levels);
+                break;
+            case 1:  // PNG
+            case 2:  // JPEG
+            {
+                cv::Mat image = wsi::exportPyramidToMat(*pyramid_);
+                if (!image.empty()) {
+                    cv::Mat rgbImage;
+                    cv::cvtColor(image, rgbImage, cv::COLOR_BGR2RGB);
+                    std::vector<int> params;
+                    if (formatCombo_->currentIndex() == 2) {
+                        params.push_back(cv::IMWRITE_JPEG_QUALITY);
+                        params.push_back(95);
+                    } else {
+                        params.push_back(cv::IMWRITE_PNG_COMPRESSION);
+                        params.push_back(6);
+                    }
+                    success = cv::imwrite(outputPath, rgbImage, params);
                 }
-                success = cv::imwrite(outputPath, rgbImage, params);
+                break;
             }
-            break;
+            case 3:  // OME-TIFF
+                success = wsi::writeOmeTiffFromPyramid(outputPath, *pyramid_, levels);
+                break;
+            case 4:  // SVS
+                success = wsi::writeSvsFromPyramid(outputPath, *pyramid_, levels);
+                break;
+            default:
+                success = wsi::writeOmeTiffFromPyramid(outputPath, *pyramid_, levels);
+                break;
         }
-        case 3:  // OME-TIFF
-            success = wsi::writeOmeTiff(outputPath, *canvas_, levels);
-            break;
-        case 4:  // SVS
-            success = wsi::writeSvs(outputPath, *canvas_, levels);
-            break;
-        default:
-            success = wsi::writeOmeTiff(outputPath, *canvas_, levels);
-            break;
+    } else if (canvas_) {
+        // Legacy StitchingCanvas-based export
+        switch (formatCombo_->currentIndex()) {
+            case 0:  // BigTIFF
+                success = wsi::writeOmeTiff(outputPath, *canvas_, levels);
+                break;
+            case 1:  // PNG
+            case 2:  // JPEG
+            {
+                cv::Mat image = canvas_->exportLevel(0);
+                if (!image.empty()) {
+                    cv::Mat rgbImage;
+                    cv::cvtColor(image, rgbImage, cv::COLOR_BGR2RGB);
+                    std::vector<int> params;
+                    if (formatCombo_->currentIndex() == 2) {
+                        params.push_back(cv::IMWRITE_JPEG_QUALITY);
+                        params.push_back(95);
+                    } else {
+                        params.push_back(cv::IMWRITE_PNG_COMPRESSION);
+                        params.push_back(6);
+                    }
+                    success = cv::imwrite(outputPath, rgbImage, params);
+                }
+                break;
+            }
+            case 3:  // OME-TIFF
+                success = wsi::writeOmeTiff(outputPath, *canvas_, levels);
+                break;
+            case 4:  // SVS
+                success = wsi::writeSvs(outputPath, *canvas_, levels);
+                break;
+            default:
+                success = wsi::writeOmeTiff(outputPath, *canvas_, levels);
+                break;
+        }
+    } else {
+        QMessageBox::critical(this, "Export", "No image data available to export.");
+        return;
     }
 
     if (success) {
@@ -163,6 +231,6 @@ void ExportDialog::onExport() {
             QString("Export completed successfully.\n\nFile: %1").arg(path));
         accept();
     } else {
-        QMessageBox::critical(this, "Export", "Export failed.");
+        QMessageBox::critical(this, "Export", "Export failed. Check console for details.");
     }
 }

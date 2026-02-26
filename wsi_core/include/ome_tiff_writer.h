@@ -6,6 +6,10 @@
 
 namespace wsi {
 
+// Forward declarations
+class StitchingCanvas;
+class TilePyramid;
+
 // OME-TIFF metadata structure
 struct OmeMetadata {
     // Image identification
@@ -74,5 +78,34 @@ bool writeSvs(const std::string& outputPath,
               const OmeMetadata& metadata,
               int levels = 4,
               int jpegQuality = 85);
+
+// ===== TilePyramid-based export (used by new pipeline) =====
+
+// Write pyramidal OME-TIFF directly from TilePyramid tiles.
+// Much more efficient than compositing into a single cv::Mat.
+bool writeOmeTiffFromPyramid(const std::string& outputPath,
+                              const TilePyramid& pyramid,
+                              int levels = 4);
+
+bool writeOmeTiffFromPyramid(const std::string& outputPath,
+                              const TilePyramid& pyramid,
+                              const OmeMetadata& metadata,
+                              int levels = 4);
+
+// Write SVS (Aperio-compatible) directly from TilePyramid tiles.
+bool writeSvsFromPyramid(const std::string& outputPath,
+                          const TilePyramid& pyramid,
+                          int levels = 4,
+                          int jpegQuality = 85);
+
+bool writeSvsFromPyramid(const std::string& outputPath,
+                          const TilePyramid& pyramid,
+                          const OmeMetadata& metadata,
+                          int levels = 4,
+                          int jpegQuality = 85);
+
+// Export TilePyramid level 0 as a single cv::Mat (composited image).
+// Used for PNG/JPEG single-image export.
+cv::Mat exportPyramidToMat(const TilePyramid& pyramid);
 
 } // namespace wsi

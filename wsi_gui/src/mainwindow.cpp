@@ -433,7 +433,7 @@ void MainWindow::onImportLandingMed() {
 }
 
 void MainWindow::onExport() {
-    ExportDialog dialog(canvas_.get(), this);
+    ExportDialog dialog(pyramid_.get(), this);
     if (dialog.exec() == QDialog::Accepted) {
         statusLabel_->setText("Export completed");
     }

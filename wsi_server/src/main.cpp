@@ -1,6 +1,7 @@
 #include "iiif_server.h"
 #include <iostream>
 #include <string>
+#include <algorithm>
 #include <filesystem>
 
 void printUsage(const char* programName) {
@@ -50,7 +51,10 @@ int main(int argc, char* argv[]) {
         for (const auto& entry : std::filesystem::directory_iterator(imagesDir)) {
             if (entry.is_regular_file()) {
                 std::string ext = entry.path().extension().string();
-                if (ext == ".tiff" || ext == ".tif" || ext == ".ome.tiff") {
+                // Convert to lowercase for comparison
+                std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+                if (ext == ".tiff" || ext == ".tif" || ext == ".svs" ||
+                    ext == ".ome.tiff") {
                     imageFiles.push_back(entry.path().string());
                 }
             }
@@ -58,7 +62,33 @@ int main(int argc, char* argv[]) {
     }
 
     if (imageFiles.empty()) {
-        std::cerr << "Error: No image files specified.\n\n";
+        // Try default directory: wsi_core/test (relative to exe or project root)
+        std::vector<std::string> defaultDirs = {
+            "D:\\Backup\\DELL\\ABT\\PathoCam\\wsi_core\\test",
+            "..\\..\\wsi_core\\test",
+            ".\\wsi_core\\test"
+        };
+
+        for (const auto& dir : defaultDirs) {
+            if (std::filesystem::exists(dir) && std::filesystem::is_directory(dir)) {
+                std::cout << "Scanning default directory: " << dir << std::endl;
+                for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+                    if (entry.is_regular_file()) {
+                        std::string ext = entry.path().extension().string();
+                        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+                        if (ext == ".tiff" || ext == ".tif" || ext == ".svs" ||
+                            ext == ".ome.tiff") {
+                            imageFiles.push_back(entry.path().string());
+                        }
+                    }
+                }
+                if (!imageFiles.empty()) break;
+            }
+        }
+    }
+
+    if (imageFiles.empty()) {
+        std::cerr << "Error: No image files found.\n\n";
         printUsage(argv[0]);
         return 1;
     }

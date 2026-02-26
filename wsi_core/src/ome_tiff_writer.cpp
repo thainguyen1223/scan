@@ -1,5 +1,6 @@
 #include "ome_tiff_writer.h"
 #include "stitching_canvas.h"
+#include "tile_pyramid.h"
 #include <tiffio.h>
 #include <opencv2/imgproc.hpp>
 #include <iostream>
@@ -538,6 +539,260 @@ bool writeSvs(const std::string& outputPath,
         }
     }
     TIFFWriteDirectory(tif);
+
+    TIFFClose(tif);
+    std::cout << "SVS written successfully: " << outputPath << std::endl;
+    return true;
+}
+
+// ===== TilePyramid-based export functions =====
+
+cv::Mat exportPyramidToMat(const TilePyramid& pyramid) {
+    int minX, minY, maxX, maxY;
+    if (!pyramid.getWorldBounds(minX, minY, maxX, maxY)) {
+        std::cerr << "Pyramid is empty, cannot export" << std::endl;
+        return cv::Mat();
+    }
+
+    int width = maxX - minX;
+    int height = maxY - minY;
+    int tileSize = pyramid.getTileSize();
+
+    // Memory safety check
+    const long long MAX_PIXELS = 20000LL * 20000LL;
+    long long totalPixels = static_cast<long long>(width) * height;
+    if (totalPixels > MAX_PIXELS) {
+        std::cerr << "Image too large (" << width << "x" << height << "), reducing" << std::endl;
+        double scale = std::sqrt(static_cast<double>(MAX_PIXELS) / totalPixels);
+        width = static_cast<int>(width * scale);
+        height = static_cast<int>(height * scale);
+    }
+
+    cv::Mat result;
+    try {
+        result = cv::Mat::zeros(height, width, CV_8UC3);
+    } catch (...) {
+        std::cerr << "Failed to allocate " << width << "x" << height << " image" << std::endl;
+        return cv::Mat();
+    }
+
+    int minCol = minX / tileSize;
+    int minRow = minY / tileSize;
+
+    pyramid.iterateTiles(0, [&](int col, int row, const cv::Mat& tile) {
+        if (tile.empty()) return;
+        int x = (col - minCol) * tileSize;
+        int y = (row - minRow) * tileSize;
+        if (x < 0 || y < 0 || x >= width || y >= height) return;
+
+        int roiW = std::min(tileSize, width - x);
+        int roiH = std::min(tileSize, height - y);
+        cv::Rect srcRoi(0, 0, std::min(roiW, tile.cols), std::min(roiH, tile.rows));
+        cv::Rect dstRoi(x, y, srcRoi.width, srcRoi.height);
+        tile(srcRoi).copyTo(result(dstRoi));
+    });
+
+    return result;
+}
+
+// Helper: write a single pyramid level from TilePyramid to TIFF (tiled)
+static bool writePyramidLevelToTiff(TIFF* tif, const TilePyramid& pyramid, int level,
+                                     int tileSize, bool isFirst,
+                                     const std::string& omeXml = "",
+                                     int compression = COMPRESSION_LZW,
+                                     int jpegQuality = 85,
+                                     bool isSvs = false) {
+    int minCol, minRow, maxCol, maxRow;
+    if (!pyramid.getBounds(level, minCol, minRow, maxCol, maxRow)) {
+        std::cerr << "No tiles at level " << level << std::endl;
+        return false;
+    }
+
+    int width = (maxCol - minCol + 1) * tileSize;
+    int height = (maxRow - minRow + 1) * tileSize;
+
+    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, width);
+    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, height);
+    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
+    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 3);
+    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+    TIFFSetField(tif, TIFFTAG_TILEWIDTH, tileSize);
+    TIFFSetField(tif, TIFFTAG_TILELENGTH, tileSize);
+
+    if (compression == COMPRESSION_JPEG) {
+        TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_JPEG);
+        TIFFSetField(tif, TIFFTAG_JPEGQUALITY, jpegQuality);
+        TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_YCBCR);
+        TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
+    } else {
+        TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_LZW);
+        TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB);
+    }
+
+    if (isFirst) {
+        TIFFSetField(tif, TIFFTAG_SUBFILETYPE, 0);
+        if (!omeXml.empty()) {
+            TIFFSetField(tif, TIFFTAG_IMAGEDESCRIPTION, omeXml.c_str());
+        }
+        TIFFSetField(tif, TIFFTAG_SOFTWARE, isSvs ? "PathoCam WSI Scanner" : "PathoCam WSI Core");
+    } else {
+        TIFFSetField(tif, TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE);
+    }
+
+    tsize_t tileBufSize = TIFFTileSize(tif);
+    std::vector<unsigned char> buffer(tileBufSize > 0 ? tileBufSize : tileSize * tileSize * 3);
+
+    // Write tiles in row-major order
+    for (int row = minRow; row <= maxRow; ++row) {
+        for (int col = minCol; col <= maxCol; ++col) {
+            const cv::Mat& tile = pyramid.getTile(level, col, row);
+
+            // Convert BGR to RGB
+            cv::Mat rgbTile;
+            if (!tile.empty() && tile.cols == tileSize && tile.rows == tileSize) {
+                cv::cvtColor(tile, rgbTile, cv::COLOR_BGR2RGB);
+            } else if (!tile.empty()) {
+                cv::Mat padded = cv::Mat::zeros(tileSize, tileSize, CV_8UC3);
+                tile.copyTo(padded(cv::Rect(0, 0, tile.cols, tile.rows)));
+                cv::cvtColor(padded, rgbTile, cv::COLOR_BGR2RGB);
+            } else {
+                rgbTile = cv::Mat::zeros(tileSize, tileSize, CV_8UC3);
+            }
+
+            if (!rgbTile.isContinuous()) rgbTile = rgbTile.clone();
+
+            size_t dataSize = static_cast<size_t>(tileSize) * tileSize * 3;
+            std::memcpy(buffer.data(), rgbTile.data, std::min(dataSize, buffer.size()));
+
+            uint32_t x = static_cast<uint32_t>((col - minCol) * tileSize);
+            uint32_t y = static_cast<uint32_t>((row - minRow) * tileSize);
+
+            if (TIFFWriteTile(tif, buffer.data(), x, y, 0, 0) < 0) {
+                std::cerr << "Failed to write tile at (" << x << "," << y << ") level " << level << std::endl;
+                return false;
+            }
+        }
+    }
+
+    if (!TIFFWriteDirectory(tif)) {
+        std::cerr << "Failed to write TIFF directory for level " << level << std::endl;
+        return false;
+    }
+
+    return true;
+}
+
+bool writeOmeTiffFromPyramid(const std::string& outputPath,
+                              const TilePyramid& pyramid,
+                              int levels) {
+    OmeMetadata defaultMetadata;
+    return writeOmeTiffFromPyramid(outputPath, pyramid, defaultMetadata, levels);
+}
+
+bool writeOmeTiffFromPyramid(const std::string& outputPath,
+                              const TilePyramid& pyramid,
+                              const OmeMetadata& metadata,
+                              int levels) {
+    if (pyramid.isEmpty()) {
+        std::cerr << "Pyramid is empty, cannot write OME-TIFF" << std::endl;
+        return false;
+    }
+
+    TIFF* tif = TIFFOpen(outputPath.c_str(), "w8");
+    if (!tif) {
+        std::cerr << "Failed to open OME-TIFF for writing: " << outputPath << std::endl;
+        return false;
+    }
+
+    int tileSize = pyramid.getTileSize();
+    int minCol, minRow, maxCol, maxRow;
+    pyramid.getBounds(0, minCol, minRow, maxCol, maxRow);
+    int baseWidth = (maxCol - minCol + 1) * tileSize;
+    int baseHeight = (maxRow - minRow + 1) * tileSize;
+
+    // Clamp levels to what the pyramid actually has
+    int actualLevels = std::min(levels, TilePyramid::MAX_LEVELS);
+    for (int lvl = actualLevels - 1; lvl >= 1; --lvl) {
+        if (pyramid.tileCount(lvl) == 0) actualLevels = lvl;
+    }
+    if (actualLevels < 1) actualLevels = 1;
+
+    std::string omeXml = generateOmeXml(metadata, baseWidth, baseHeight, 3, 8, actualLevels);
+
+    std::cout << "Writing OME-TIFF: " << baseWidth << "x" << baseHeight
+              << ", " << actualLevels << " levels, " << pyramid.tileCount(0) << " tiles" << std::endl;
+
+    for (int lvl = 0; lvl < actualLevels; ++lvl) {
+        if (pyramid.tileCount(lvl) == 0) {
+            std::cout << "Level " << lvl << " has no tiles, stopping" << std::endl;
+            break;
+        }
+        std::string xml = (lvl == 0) ? omeXml : "";
+        if (!writePyramidLevelToTiff(tif, pyramid, lvl, tileSize, (lvl == 0), xml)) {
+            TIFFClose(tif);
+            return false;
+        }
+        std::cout << "  Level " << lvl << " written (" << pyramid.tileCount(lvl) << " tiles)" << std::endl;
+    }
+
+    TIFFClose(tif);
+    std::cout << "OME-TIFF written successfully: " << outputPath << std::endl;
+    return true;
+}
+
+bool writeSvsFromPyramid(const std::string& outputPath,
+                          const TilePyramid& pyramid,
+                          int levels,
+                          int jpegQuality) {
+    OmeMetadata defaultMetadata;
+    return writeSvsFromPyramid(outputPath, pyramid, defaultMetadata, levels, jpegQuality);
+}
+
+bool writeSvsFromPyramid(const std::string& outputPath,
+                          const TilePyramid& pyramid,
+                          const OmeMetadata& metadata,
+                          int levels,
+                          int jpegQuality) {
+    if (pyramid.isEmpty()) {
+        std::cerr << "Pyramid is empty, cannot write SVS" << std::endl;
+        return false;
+    }
+
+    TIFF* tif = TIFFOpen(outputPath.c_str(), "w8");
+    if (!tif) {
+        std::cerr << "Failed to open SVS for writing: " << outputPath << std::endl;
+        return false;
+    }
+
+    int tileSize = pyramid.getTileSize();
+    int minCol, minRow, maxCol, maxRow;
+    pyramid.getBounds(0, minCol, minRow, maxCol, maxRow);
+    int baseWidth = (maxCol - minCol + 1) * tileSize;
+    int baseHeight = (maxRow - minRow + 1) * tileSize;
+
+    double mpp = metadata.pixelSizeX;
+    std::string svsDesc = generateSvsDescription(metadata, baseWidth, baseHeight, mpp);
+
+    // Clamp levels
+    int actualLevels = std::min(levels, TilePyramid::MAX_LEVELS);
+    for (int lvl = actualLevels - 1; lvl >= 1; --lvl) {
+        if (pyramid.tileCount(lvl) == 0) actualLevels = lvl;
+    }
+    if (actualLevels < 1) actualLevels = 1;
+
+    std::cout << "Writing SVS: " << baseWidth << "x" << baseHeight
+              << ", " << actualLevels << " levels, JPEG Q=" << jpegQuality << std::endl;
+
+    for (int lvl = 0; lvl < actualLevels; ++lvl) {
+        if (pyramid.tileCount(lvl) == 0) break;
+        std::string desc = (lvl == 0) ? svsDesc : "";
+        if (!writePyramidLevelToTiff(tif, pyramid, lvl, tileSize, (lvl == 0), desc,
+                                      COMPRESSION_JPEG, jpegQuality, true)) {
+            TIFFClose(tif);
+            return false;
+        }
+        std::cout << "  Level " << lvl << " written (" << pyramid.tileCount(lvl) << " tiles)" << std::endl;
+    }
 
     TIFFClose(tif);
     std::cout << "SVS written successfully: " << outputPath << std::endl;
