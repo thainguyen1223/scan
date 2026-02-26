@@ -93,6 +93,28 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    // Auto-detect web directory if default "./web" doesn't exist
+    if (config.staticFilesDir == "./web" && !std::filesystem::exists(config.staticFilesDir)) {
+        // Get directory of the executable
+        std::filesystem::path exePath = std::filesystem::canonical(argv[0]).parent_path();
+
+        std::vector<std::string> webDirCandidates = {
+            (exePath / "web").string(),
+            (exePath / ".." / ".." / "wsi_server" / "web").string(),     // build_tmp/wsi_server/Release -> project root
+            (exePath / ".." / "wsi_server" / "web").string(),
+            "wsi_server/web",
+            "D:\\Backup\\DELL\\ABT\\PathoCam\\wsi_server\\web",
+        };
+
+        for (const auto& candidate : webDirCandidates) {
+            if (std::filesystem::exists(candidate) && std::filesystem::is_directory(candidate)) {
+                config.staticFilesDir = std::filesystem::canonical(candidate).string();
+                std::cout << "Web directory: " << config.staticFilesDir << std::endl;
+                break;
+            }
+        }
+    }
+
     // Create and configure server
     wsi::IIIFServer server(config);
 
