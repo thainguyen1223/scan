@@ -123,8 +123,8 @@
         <div class="viewer-container">
             <div class="toolbar">
                 <div class="toolbar-group">
-                    <button onclick="viewer.viewport.zoomBy(1.5)" title="Zoom In (=)"><i class="fas fa-search-plus"></i></button>
-                    <button onclick="viewer.viewport.zoomBy(0.67)" title="Zoom Out (-)"><i class="fas fa-search-minus"></i></button>
+                    <button onclick="viewer.viewport.zoomBy(1.3)" title="Zoom In (=)"><i class="fas fa-search-plus"></i></button>
+                    <button onclick="viewer.viewport.zoomBy(0.77)" title="Zoom Out (-)"><i class="fas fa-search-minus"></i></button>
                     <button onclick="viewer.viewport.goHome()" title="Reset View"><i class="fas fa-home"></i></button>
                 </div>
                 <div class="toolbar-group">
@@ -225,21 +225,41 @@
                     navigatorWidth: '180px',
                     minZoomLevel: 0.1,
                     maxZoomLevel: 100,
-                    visibilityRatio: 0.3,
-                    constrainDuringPan: true,
-                    // Performance tuning
-                    animationTime: 0.15,
-                    blendTime: 0,
-                    immediateRender: true,
-                    imageLoaderLimit: 4,
+                    visibilityRatio: 0.5,
+                    // Smooth zoom & pan animation
+                    animationTime: 1.0,
+                    springStiffness: 10,
+                    blendTime: 0.15,
+                    immediateRender: false,
+                    // Zoom behavior
+                    zoomPerScroll: 1.15,
+                    zoomPerClick: 2.0,
+                    gestureSettingsMouse: {
+                        scrollToZoom: true,
+                        clickToZoom: true,
+                        flickEnabled: false
+                    },
+                    gestureSettingsTouch: {
+                        flickEnabled: false
+                    },
+                    // Performance
+                    imageLoaderLimit: 6,
                     maxImageCacheCount: 500,
                     timeout: 30000,
                     placeholderFillStyle: '#0a0a14',
-                    smoothTileEdgesMinZoom: Infinity,
                     subPixelRoundingForTransparency:
                         OpenSeadragon.SUBPIXEL_ROUNDING_OCCURRENCES.ALWAYS
                 });
-                viewer.addHandler('animation', updateInfoPanel);
+                // Throttled info panel update — avoid DOM thrashing during animation
+                let infoRAF = null;
+                viewer.addHandler('animation', () => {
+                    if (!infoRAF) {
+                        infoRAF = requestAnimationFrame(() => {
+                            updateInfoPanel();
+                            infoRAF = null;
+                        });
+                    }
+                });
                 viewer.addHandler('open', () => {
                     document.getElementById('loading').style.display = 'none';
                     document.getElementById('infoPanel').style.display = 'block';
@@ -304,8 +324,8 @@
         document.addEventListener('keydown', (e) => {
             if (!viewer) return;
             switch(e.key) {
-                case '=': case '+': viewer.viewport.zoomBy(1.5); break;
-                case '-': viewer.viewport.zoomBy(0.67); break;
+                case '=': case '+': viewer.viewport.zoomBy(1.3); break;
+                case '-': viewer.viewport.zoomBy(0.77); break;
                 case 'Home': viewer.viewport.goHome(); break;
                 case 'f': case 'F': viewer.setFullScreen(!viewer.isFullPage()); break;
                 case 'n': case 'N': toggleNavigator(); break;
