@@ -1,5 +1,6 @@
 // File: src/scan_controller.cpp
 #include "scan_controller.h"
+#include "preprocess.h"
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -306,6 +307,8 @@ bool ScanController::runScan() {
         // Capture tile
         cv::Mat captured = captureTile();
         if (!captured.empty()) {
+            // Apply sharpening for scan quality
+            captured = wsi::sharpenForScan(captured);
             // Check if tile actually has tissue (real-time boundary detection)
             double tissueRatio = 0;
             bool hasTissue = roiProcessor_.containsTissue(captured, tissueRatio);

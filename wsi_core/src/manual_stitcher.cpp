@@ -2,6 +2,7 @@
 #include "stitching_canvas.h"
 #include "feature_extraction.h"
 #include "blending.h"
+#include "preprocess.h"
 
 #include <opencv2/imgproc.hpp>
 #include <opencv2/calib3d.hpp>
@@ -422,6 +423,9 @@ void ManualStitcher::correctDrift() {
 void ManualStitcher::insertFrame(const cv::Mat& frame) {
     if (!canvas_) return;
 
+    // Apply light sharpening for scan quality
+    cv::Mat sharpFrame = wsi::sharpenForScan(frame);
+
     // Apply drift correction
     cv::Point2d correctedPos = globalPosition_;
     correctedPos.x -= accumulatedDrift_.x;
@@ -432,7 +436,7 @@ void ManualStitcher::insertFrame(const cv::Mat& frame) {
     int insertY = CANVAS_OFFSET + static_cast<int>(correctedPos.y);
 
     // Insert into canvas at level 0 (full resolution)
-    canvas_->insertTile(0, frame, insertX, insertY);
+    canvas_->insertTile(0, sharpFrame, insertX, insertY);
 
     // Mark preview cache as dirty - will regenerate on next getCachedPreview
     previewDirty_ = true;

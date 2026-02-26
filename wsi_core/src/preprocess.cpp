@@ -210,6 +210,52 @@ cv::Mat correctVignette(const cv::Mat& input, const cv::Mat& vignetteMap) {
     return applyFlatField(input, vignetteMap);
 }
 
+// ==================== Sharpening ====================
+
+cv::Mat unsharpMask(const cv::Mat& input, double sigma, double amount, int threshold) {
+    if (input.empty()) return input.clone();
+
+    cv::Mat blurred;
+    int ksize = static_cast<int>(std::ceil(sigma * 3)) | 1;  // odd kernel
+    cv::GaussianBlur(input, blurred, cv::Size(ksize, ksize), sigma);
+
+    cv::Mat sharpened;
+    if (threshold == 0) {
+        // Simple: sharpened = input + amount * (input - blurred)
+        cv::addWeighted(input, 1.0 + amount, blurred, -amount, 0, sharpened);
+    } else {
+        // Threshold-aware: only sharpen pixels with enough difference (noise gate)
+        cv::Mat diff;
+        cv::absdiff(input, blurred, diff);
+
+        // Create mask where difference exceeds threshold
+        cv::Mat gray_diff;
+        if (diff.channels() > 1) {
+            cv::cvtColor(diff, gray_diff, cv::COLOR_BGR2GRAY);
+        } else {
+            gray_diff = diff;
+        }
+        cv::Mat mask;
+        cv::threshold(gray_diff, mask, threshold, 255, cv::THRESH_BINARY);
+        if (input.channels() > 1) {
+            cv::cvtColor(mask, mask, cv::COLOR_GRAY2BGR);
+        }
+
+        // Apply sharpening only where mask is active
+        cv::Mat enhanced;
+        cv::addWeighted(input, 1.0 + amount, blurred, -amount, 0, enhanced);
+        input.copyTo(sharpened);
+        enhanced.copyTo(sharpened, mask);
+    }
+
+    return sharpened;
+}
+
+cv::Mat sharpenForScan(const cv::Mat& input) {
+    // Tuned for pathology slides: moderate sharpening, noise-aware
+    return unsharpMask(input, 1.5, 0.4, 3);
+}
+
 // ==================== Quality Metrics ====================
 
 double computeLaplacianVariance(const cv::Mat& gray) {

@@ -255,10 +255,10 @@ bool ToupCamAcquisition::open(int deviceIndex) {
     Toupcam_put_Option(impl_->handle_, 0x16, 1);  // TOUPCAM_OPTION_MULTITHREAD
     std::cout << "ToupCam: Multi-threaded processing enabled" << std::endl;
 
-    // Use fastest demosaic method: BILINEAR (0) instead of EA (4)
-    // 0=BILINEAR (fastest), 1=VNG, 2=PPG, 3=AHD, 4=EA (best quality but slowest)
-    Toupcam_put_Option(impl_->handle_, 0x12, 0);  // TOUPCAM_OPTION_DEMOSAIC = BILINEAR
-    std::cout << "ToupCam: Using BILINEAR demosaic (fastest)" << std::endl;
+    // Use VNG demosaic for good balance of quality and speed
+    // 0=BILINEAR (fastest,blurry), 1=VNG (good), 2=PPG, 3=AHD (sharp), 4=EA (best,slowest)
+    Toupcam_put_Option(impl_->handle_, 0x12, 1);  // TOUPCAM_OPTION_DEMOSAIC = VNG
+    std::cout << "ToupCam: Using VNG demosaic (quality+speed balance)" << std::endl;
 
     // Use 8-bit mode for faster transfer (less data)
     Toupcam_put_Option(impl_->handle_, 0x06, 0);  // TOUPCAM_OPTION_BITDEPTH = 8-bit
@@ -269,13 +269,13 @@ bool ToupCamAcquisition::open(int deviceIndex) {
     Toupcam_put_Option(impl_->handle_, 0x41, 2);  // Minimum buffer for low latency
     std::cout << "ToupCam: Backend buffer reduced for low latency" << std::endl;
 
-    // === CRITICAL FOR FPS: Limit auto-exposure time ===
-    // Without this limit, auto-exposure can use 500ms+ exposure in dim light
-    // causing FPS to drop to 1-2fps. Limit to 15ms = ~60fps minimum
-    unsigned maxExpoTime = 15000;   // 15ms in microseconds (enables 60fps)
-    unsigned short maxGain = 400;   // Increase gain to compensate for shorter exposure
+    // === Auto-exposure limits ===
+    // Allow longer exposure (30ms) for better signal-to-noise ratio.
+    // Max gain 250 to limit noise. This allows up to ~30fps.
+    unsigned maxExpoTime = 30000;   // 30ms in microseconds
+    unsigned short maxGain = 250;   // Lower gain = less noise = sharper image
     Toupcam_put_MaxAutoExpoTimeAGain(impl_->handle_, maxExpoTime, maxGain);
-    std::cout << "ToupCam: Limited auto-exposure to " << maxExpoTime/1000 << "ms for 60fps" << std::endl;
+    std::cout << "ToupCam: Auto-exposure limit " << maxExpoTime/1000 << "ms, max gain " << maxGain << std::endl;
 
     // Also ensure auto-exposure is enabled (it usually is by default)
     Toupcam_put_AutoExpoEnable(impl_->handle_, 1);

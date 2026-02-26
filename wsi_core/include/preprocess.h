@@ -60,6 +60,17 @@ cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThres
 // This prevents circular FOV black corners from causing seam artifacts.
 cv::Mat generateCircularFOVMask(cv::Size frameSize, int softBorder = 50);
 
+// ==================== Sharpening ====================
+
+// Apply unsharp mask for subtle sharpening (microscopy-optimized defaults).
+// `sigma`   – Gaussian blur radius (controls halo size, 1.0-3.0).
+// `amount`  – Strength of sharpening (0.0 = none, 1.0 = strong).
+// `threshold` – Minimum difference to sharpen (noise gate, 0-255).
+cv::Mat unsharpMask(const cv::Mat& input, double sigma = 1.5, double amount = 0.5, int threshold = 2);
+
+// Sharpen frame for scan quality (stronger unsharp mask tuned for pathology).
+cv::Mat sharpenForScan(const cv::Mat& input);
+
 // ==================== Quality Metrics ====================
 
 // Compute Laplacian variance to estimate blur. Returns a double; lower means blurrier.
