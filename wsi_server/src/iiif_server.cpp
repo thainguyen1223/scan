@@ -233,22 +233,55 @@ public:
 
         // Check if tiled TIFF
         if (TIFFIsTiled(tif)) {
-            // Read tile directly
-            tsize_t tileSize = TIFFTileSize(tif);
-            std::vector<unsigned char> buffer(tileSize);
+            // Check compression type and photometric
+            uint16_t compression = 0, photometric = 0;
+            TIFFGetField(tif, TIFFTAG_COMPRESSION, &compression);
+            TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &photometric);
 
-            if (TIFFReadTile(tif, buffer.data(), x, y, 0, 0) > 0) {
-                uint16_t samplesPerPixel = 3;
-                uint16_t bitsPerSample = 8;
-                TIFFGetField(tif, TIFFTAG_SAMPLESPERPIXEL, &samplesPerPixel);
-                TIFFGetField(tif, TIFFTAG_BITSPERSAMPLE, &bitsPerSample);
+            // For JPEG-compressed YCbCr tiles, use TIFFReadRGBATile for correct color
+            if (compression == COMPRESSION_JPEG || photometric == PHOTOMETRIC_YCBCR) {
+                // TIFFReadRGBATile returns ABGR (uint32) data, bottom-up
+                std::vector<uint32_t> rgbaBuf(info.tileWidth * info.tileHeight);
+                if (TIFFReadRGBATile(tif, x, y, rgbaBuf.data())) {
+                    // Convert ABGR bottom-up to BGR top-down for OpenCV
+                    tile = cv::Mat(info.tileHeight, info.tileWidth, CV_8UC3);
+                    for (int row = 0; row < info.tileHeight; ++row) {
+                        // TIFFReadRGBATile stores bottom-up
+                        uint32_t* src = rgbaBuf.data() + (info.tileHeight - 1 - row) * info.tileWidth;
+                        unsigned char* dst = tile.ptr<unsigned char>(row);
+                        for (int col = 0; col < info.tileWidth; ++col) {
+                            uint32_t pixel = src[col];
+                            dst[col * 3 + 0] = TIFFGetB(pixel);  // B
+                            dst[col * 3 + 1] = TIFFGetG(pixel);  // G
+                            dst[col * 3 + 2] = TIFFGetR(pixel);  // R
+                        }
+                    }
+                    // Crop to actual size if at edge
+                    if (w < info.tileWidth || h < info.tileHeight) {
+                        tile = tile(cv::Rect(0, 0, w, h)).clone();
+                    }
+                }
+            } else {
+                // Non-JPEG: read raw tile data directly
+                // Set JPEGCOLORMODE just in case
+                TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
 
-                int type = (samplesPerPixel == 3) ? CV_8UC3 : CV_8UC1;
-                tile = cv::Mat(info.tileHeight, info.tileWidth, type, buffer.data()).clone();
+                tsize_t tileSize = TIFFTileSize(tif);
+                std::vector<unsigned char> buffer(tileSize);
 
-                // Crop to actual size if at edge
-                if (w < info.tileWidth || h < info.tileHeight) {
-                    tile = tile(cv::Rect(0, 0, w, h)).clone();
+                if (TIFFReadTile(tif, buffer.data(), x, y, 0, 0) > 0) {
+                    uint16_t samplesPerPixel = 3;
+                    uint16_t bitsPerSample = 8;
+                    TIFFGetField(tif, TIFFTAG_SAMPLESPERPIXEL, &samplesPerPixel);
+                    TIFFGetField(tif, TIFFTAG_BITSPERSAMPLE, &bitsPerSample);
+
+                    int type = (samplesPerPixel == 3) ? CV_8UC3 : CV_8UC1;
+                    tile = cv::Mat(info.tileHeight, info.tileWidth, type, buffer.data()).clone();
+
+                    // Crop to actual size if at edge
+                    if (w < info.tileWidth || h < info.tileHeight) {
+                        tile = tile(cv::Rect(0, 0, w, h)).clone();
+                    }
                 }
             }
         } else {
