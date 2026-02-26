@@ -6,6 +6,7 @@
 #include <thread>
 #include <atomic>
 #include <iostream>
+#include <fstream>
 #include <sstream>
 #include <regex>
 #include <filesystem>
@@ -483,8 +484,32 @@ public:
 
         // Serve static files (viewer)
         if (!config_.staticFilesDir.empty()) {
-            server_->set_mount_point("/", config_.staticFilesDir);
+            auto ret = server_->set_mount_point("/", config_.staticFilesDir);
+            if (!ret) {
+                std::cerr << "Warning: Failed to mount static files from: " << config_.staticFilesDir << std::endl;
+            } else {
+                std::cout << "Mounted static files from: " << config_.staticFilesDir << std::endl;
+            }
         }
+
+        // Explicit fallback: serve index.html for "/"
+        std::string webDir = config_.staticFilesDir;
+        server_->Get("/", [webDir](const httplib::Request&, httplib::Response& res) {
+            std::string indexPath = webDir + "/index.html";
+            std::ifstream ifs(indexPath, std::ios::binary);
+            if (ifs) {
+                std::string content((std::istreambuf_iterator<char>(ifs)),
+                                     std::istreambuf_iterator<char>());
+                res.set_content(content, "text/html");
+            } else {
+                res.set_content(
+                    "<html><body><h1>PathoCam IIIF Server</h1>"
+                    "<p>Server is running. Static files not found at: " + indexPath + "</p>"
+                    "<p><a href='/api/images'>View available images (JSON)</a></p>"
+                    "</body></html>",
+                    "text/html");
+            }
+        });
 
         // Health check
         server_->Get("/health", [](const httplib::Request&, httplib::Response& res) {
