@@ -226,8 +226,18 @@
                     minZoomLevel: 0.1,
                     maxZoomLevel: 100,
                     visibilityRatio: 0.3,
-                    animationTime: 0.3,
-                    blendTime: 0.1
+                    constrainDuringPan: true,
+                    // Performance tuning
+                    animationTime: 0.15,
+                    blendTime: 0,
+                    immediateRender: true,
+                    imageLoaderLimit: 4,
+                    maxImageCacheCount: 500,
+                    timeout: 30000,
+                    placeholderFillStyle: '#0a0a14',
+                    smoothTileEdgesMinZoom: Infinity,
+                    subPixelRoundingForTransparency:
+                        OpenSeadragon.SUBPIXEL_ROUNDING_OCCURRENCES.ALWAYS
                 });
                 viewer.addHandler('animation', updateInfoPanel);
                 viewer.addHandler('open', () => {

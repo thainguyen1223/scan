@@ -45,7 +45,7 @@ public:
         if (!tif) return;
         std::lock_guard<std::mutex> lock(mutex_);
         auto& pool = handles_[path];
-        if (pool.size() < 4) { // Keep up to 4 handles per file
+        if (pool.size() < 8) { // Keep up to 8 handles per file (matches thread pool)
             pool.push_back(tif);
         } else {
             TIFFClose(tif);
@@ -573,14 +573,15 @@ public:
             std::string contentType;
 
             if (format == "jpg" || format == "jpeg") {
-                std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, 85};
+                std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, 75};
                 cv::imencode(".jpg", cropped, buffer, params);
                 contentType = "image/jpeg";
             } else if (format == "png") {
-                cv::imencode(".png", cropped, buffer);
+                std::vector<int> params = {cv::IMWRITE_PNG_COMPRESSION, 3};
+                cv::imencode(".png", cropped, buffer, params);
                 contentType = "image/png";
             } else if (format == "webp") {
-                std::vector<int> params = {cv::IMWRITE_WEBP_QUALITY, 85};
+                std::vector<int> params = {cv::IMWRITE_WEBP_QUALITY, 75};
                 cv::imencode(".webp", cropped, buffer, params);
                 contentType = "image/webp";
             } else {
