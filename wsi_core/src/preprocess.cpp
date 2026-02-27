@@ -252,8 +252,19 @@ cv::Mat unsharpMask(const cv::Mat& input, double sigma, double amount, int thres
 }
 
 cv::Mat sharpenForScan(const cv::Mat& input) {
-    // Tuned for pathology slides: moderate sharpening, noise-aware
-    return unsharpMask(input, 1.5, 0.4, 3);
+    // Tuned for pathology slides: stronger sharpening for crisp detail
+    // Two-pass approach: fine detail + medium structure
+    cv::Mat pass1 = unsharpMask(input, 1.0, 0.5, 2);   // fine detail (small sigma)
+    cv::Mat pass2 = unsharpMask(pass1, 2.5, 0.3, 4);   // medium structure (larger sigma)
+    return pass2;
+}
+
+cv::Mat sharpenForExport(const cv::Mat& input) {
+    // Stronger sharpening for final SVS/TIFF export
+    // Compensates for JPEG compression softening
+    cv::Mat pass1 = unsharpMask(input, 1.2, 0.6, 2);   // fine detail
+    cv::Mat pass2 = unsharpMask(pass1, 3.0, 0.35, 5);  // medium structure
+    return pass2;
 }
 
 // ==================== Quality Metrics ====================

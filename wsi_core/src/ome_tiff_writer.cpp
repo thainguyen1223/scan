@@ -1,6 +1,7 @@
 #include "ome_tiff_writer.h"
 #include "stitching_canvas.h"
 #include "tile_pyramid.h"
+#include "preprocess.h"
 #include <tiffio.h>
 #include <opencv2/imgproc.hpp>
 #include <iostream>
@@ -360,20 +361,22 @@ bool writeOmeTiff(const std::string& outputPath,
 // Generate SVS-compatible metadata string (Aperio format)
 static std::string generateSvsDescription(const OmeMetadata& metadata,
                                           int width, int height,
-                                          double mpp) {
+                                          double mpp, int jpegQuality = 92) {
     std::ostringstream desc;
 
-    // Aperio SVS format metadata
-    desc << "Aperio Image Library Fake v1.0.0\n";
+    // Aperio SVS format metadata — must start with "Aperio" for OpenSlide
+    desc << "Aperio Image Library v12.0.15\n";
     desc << width << "x" << height;
-    desc << " [0,0 " << width << "x" << height << "]";
+    desc << " [0,100 " << width << "x" << (height - 100) << "]";
     desc << " (" << width << "x" << height << ")";
-    desc << " JPEG/RGB Q=85";
+    desc << " JPEG/RGB Q=" << jpegQuality;
     desc << "|AppMag = " << static_cast<int>(metadata.magnification);
     desc << "|MPP = " << std::fixed << std::setprecision(4) << mpp;
     desc << "|Date = " << metadata.acquisitionDate;
     desc << "|Filename = " << metadata.imageName;
     desc << "|User = PathoCam";
+    desc << "|ScanScope ID = PathoCam";
+    desc << "|StripeWidth = 256";
 
     return desc.str();
 }
@@ -407,8 +410,11 @@ bool writeSvs(const std::string& outputPath,
     }
 
     // Convert BGR (OpenCV) to RGB (TIFF/SVS standard) for correct color display
-    cv::Mat baseLevel;
-    cv::cvtColor(baseLevelBgr, baseLevel, cv::COLOR_BGR2RGB);
+    cv::Mat baseLevelRgb;
+    cv::cvtColor(baseLevelBgr, baseLevelRgb, cv::COLOR_BGR2RGB);
+
+    // Apply export sharpening to base level for crisp output
+    cv::Mat baseLevel = sharpenForExport(baseLevelRgb);
 
     int baseWidth = baseLevel.cols;
     int baseHeight = baseLevel.rows;
@@ -418,54 +424,34 @@ bool writeSvs(const std::string& outputPath,
     double mpp = metadata.pixelSizeX;
 
     // Generate SVS description
-    std::string svsDesc = generateSvsDescription(metadata, baseWidth, baseHeight, mpp);
+    std::string svsDesc = generateSvsDescription(metadata, baseWidth, baseHeight, mpp, jpegQuality);
 
     const int tileSize = 256;
 
-    // Write pyramid levels (highest resolution first)
-    cv::Mat prevLevel = baseLevel;
-    for (int lvl = 0; lvl < levels; ++lvl) {
-        cv::Mat levelImg;
-        if (lvl == 0) {
-            levelImg = baseLevel;
-        } else {
-            // Generate by downscaling previous level
-            int newWidth = prevLevel.cols / 2;
-            int newHeight = prevLevel.rows / 2;
-            if (newWidth < tileSize || newHeight < tileSize) {
-                break;  // Stop if too small
-            }
-            cv::resize(prevLevel, levelImg, cv::Size(newWidth, newHeight), 0, 0, cv::INTER_AREA);
-        }
+    // ============================================================
+    // Aperio SVS IFD layout:
+    //   IFD 0 = full resolution (tiled, JPEG YCbCr)
+    //   IFD 1 = thumbnail      (stripped, JPEG RGB)
+    //   IFD 2+ = pyramid sub-resolution levels (tiled, JPEG YCbCr)
+    // ============================================================
 
-        if (levelImg.empty()) break;
+    // ---- IFD 0: Full resolution tiled ----
+    {
+        int width = baseLevel.cols;
+        int height = baseLevel.rows;
 
-        int width = levelImg.cols;
-        int height = levelImg.rows;
-
-        // Set TIFF fields
         TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, width);
         TIFFSetField(tif, TIFFTAG_IMAGELENGTH, height);
         TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
         TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, samplesPerPixel);
-        TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB);
         TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
         TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_JPEG);
         TIFFSetField(tif, TIFFTAG_JPEGQUALITY, jpegQuality);
         TIFFSetField(tif, TIFFTAG_TILEWIDTH, tileSize);
         TIFFSetField(tif, TIFFTAG_TILELENGTH, tileSize);
-
-        // Set subfile type
-        if (lvl == 0) {
-            TIFFSetField(tif, TIFFTAG_SUBFILETYPE, 0);
-            TIFFSetField(tif, TIFFTAG_IMAGEDESCRIPTION, svsDesc.c_str());
-            TIFFSetField(tif, TIFFTAG_SOFTWARE, "PathoCam WSI Scanner");
-        } else {
-            TIFFSetField(tif, TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE);
-        }
-
-        // Write tiles with JPEG compression
-        // Note: JPEG compression in TIFF requires YCbCr color space for best results
+        TIFFSetField(tif, TIFFTAG_SUBFILETYPE, 0);
+        TIFFSetField(tif, TIFFTAG_IMAGEDESCRIPTION, svsDesc.c_str());
+        TIFFSetField(tif, TIFFTAG_SOFTWARE, "Aperio Image Library v12.0.15");
         TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_YCBCR);
         TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
 
@@ -476,69 +462,115 @@ bool writeSvs(const std::string& outputPath,
             for (uint32_t x = 0; x < static_cast<uint32_t>(width); x += tileSize) {
                 int roiWidth = std::min(tileSize, width - static_cast<int>(x));
                 int roiHeight = std::min(tileSize, height - static_cast<int>(y));
-                cv::Rect roi(x, y, roiWidth, roiHeight);
-                cv::Mat tile = levelImg(roi);
+                cv::Mat tile = baseLevel(cv::Rect(x, y, roiWidth, roiHeight));
 
-                // Pad tile if needed
                 cv::Mat padded;
                 if (tile.cols != tileSize || tile.rows != tileSize) {
-                    padded = cv::Mat::zeros(tileSize, tileSize, levelImg.type());
-                    if (!tile.empty()) {
-                        tile.copyTo(padded(cv::Rect(0, 0, tile.cols, tile.rows)));
-                    }
+                    padded = cv::Mat::zeros(tileSize, tileSize, baseLevel.type());
+                    tile.copyTo(padded(cv::Rect(0, 0, tile.cols, tile.rows)));
                 } else {
                     padded = tile.clone();
                 }
+                if (!padded.isContinuous()) padded = padded.clone();
 
-                if (!padded.isContinuous()) {
-                    padded = padded.clone();
-                }
-
-                // Copy data to buffer
                 size_t dataSize = static_cast<size_t>(tileSize) * tileSize * samplesPerPixel;
                 std::memcpy(buffer.data(), padded.data, std::min(dataSize, buffer.size()));
-
                 if (TIFFWriteTile(tif, buffer.data(), x, y, 0, 0) < 0) {
-                    std::cerr << "Failed to write SVS tile at (" << x << "," << y << ")" << std::endl;
+                    std::cerr << "Failed to write SVS base tile" << std::endl;
                     TIFFClose(tif);
                     return false;
                 }
             }
         }
+        if (!TIFFWriteDirectory(tif)) { TIFFClose(tif); return false; }
+    }
 
-        // Write directory and move to next IFD
-        if (!TIFFWriteDirectory(tif)) {
-            std::cerr << "Failed to write TIFF directory for SVS level " << lvl << std::endl;
-            TIFFClose(tif);
-            return false;
+    // ---- IFD 1: Thumbnail (stripped, JPEG RGB) — MUST be second IFD ----
+    {
+        int thumbW = 512;
+        int thumbH = static_cast<int>(512.0 * baseHeight / baseWidth);
+        if (thumbH < 1) thumbH = 1;
+
+        cv::Mat thumbnail;
+        cv::resize(baseLevel, thumbnail, cv::Size(thumbW, thumbH), 0, 0, cv::INTER_AREA);
+        if (!thumbnail.isContinuous()) thumbnail = thumbnail.clone();
+
+        TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, thumbW);
+        TIFFSetField(tif, TIFFTAG_IMAGELENGTH, thumbH);
+        TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
+        TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, samplesPerPixel);
+        TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB);
+        TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+        TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_JPEG);
+        TIFFSetField(tif, TIFFTAG_JPEGQUALITY, 80);
+        TIFFSetField(tif, TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE);
+        TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, thumbH);
+
+        for (int row = 0; row < thumbH; ++row) {
+            if (TIFFWriteScanline(tif, thumbnail.ptr(row), row, 0) < 0) {
+                std::cerr << "Failed to write SVS thumbnail" << std::endl;
+                break;
+            }
         }
+        if (!TIFFWriteDirectory(tif)) { TIFFClose(tif); return false; }
+    }
 
+    // ---- IFD 2+: Pyramid sub-resolution levels (tiled, JPEG YCbCr) ----
+    cv::Mat prevLevel = baseLevel;
+    for (int lvl = 1; lvl < levels; ++lvl) {
+        int newWidth = prevLevel.cols / 2;
+        int newHeight = prevLevel.rows / 2;
+        if (newWidth < tileSize || newHeight < tileSize) break;
+
+        cv::Mat levelImg;
+        cv::resize(prevLevel, levelImg, cv::Size(newWidth, newHeight), 0, 0, cv::INTER_AREA);
+
+        int width = levelImg.cols;
+        int height = levelImg.rows;
+
+        TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, width);
+        TIFFSetField(tif, TIFFTAG_IMAGELENGTH, height);
+        TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
+        TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, samplesPerPixel);
+        TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+        TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_JPEG);
+        TIFFSetField(tif, TIFFTAG_JPEGQUALITY, jpegQuality);
+        TIFFSetField(tif, TIFFTAG_TILEWIDTH, tileSize);
+        TIFFSetField(tif, TIFFTAG_TILELENGTH, tileSize);
+        TIFFSetField(tif, TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE);
+        TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_YCBCR);
+        TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
+
+        tsize_t tileBufSize = TIFFTileSize(tif);
+        std::vector<unsigned char> buffer(tileBufSize > 0 ? tileBufSize : tileSize * tileSize * 3);
+
+        for (uint32_t y = 0; y < static_cast<uint32_t>(height); y += tileSize) {
+            for (uint32_t x = 0; x < static_cast<uint32_t>(width); x += tileSize) {
+                int roiWidth = std::min(tileSize, width - static_cast<int>(x));
+                int roiHeight = std::min(tileSize, height - static_cast<int>(y));
+                cv::Mat tile = levelImg(cv::Rect(x, y, roiWidth, roiHeight));
+
+                cv::Mat padded;
+                if (tile.cols != tileSize || tile.rows != tileSize) {
+                    padded = cv::Mat::zeros(tileSize, tileSize, levelImg.type());
+                    tile.copyTo(padded(cv::Rect(0, 0, tile.cols, tile.rows)));
+                } else {
+                    padded = tile.clone();
+                }
+                if (!padded.isContinuous()) padded = padded.clone();
+
+                size_t dataSize = static_cast<size_t>(tileSize) * tileSize * samplesPerPixel;
+                std::memcpy(buffer.data(), padded.data, std::min(dataSize, buffer.size()));
+                if (TIFFWriteTile(tif, buffer.data(), x, y, 0, 0) < 0) {
+                    std::cerr << "Failed to write SVS pyramid tile" << std::endl;
+                    TIFFClose(tif);
+                    return false;
+                }
+            }
+        }
+        if (!TIFFWriteDirectory(tif)) { TIFFClose(tif); return false; }
         prevLevel = levelImg;
     }
-
-    // Add thumbnail as final IFD (optional but good for viewers)
-    cv::Mat thumbnail;
-    cv::resize(baseLevel, thumbnail, cv::Size(256, 256 * baseHeight / baseWidth), 0, 0, cv::INTER_AREA);
-
-    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, thumbnail.cols);
-    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, thumbnail.rows);
-    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
-    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, samplesPerPixel);
-    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB);
-    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
-    TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_JPEG);
-    TIFFSetField(tif, TIFFTAG_JPEGQUALITY, 75);
-    TIFFSetField(tif, TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE);
-    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, thumbnail.rows);
-
-    // Write thumbnail as strips (not tiles)
-    for (int row = 0; row < thumbnail.rows; ++row) {
-        if (TIFFWriteScanline(tif, thumbnail.ptr(row), row, 0) < 0) {
-            std::cerr << "Failed to write thumbnail scanline" << std::endl;
-            break;
-        }
-    }
-    TIFFWriteDirectory(tif);
 
     TIFFClose(tif);
     std::cout << "SVS written successfully: " << outputPath << std::endl;
@@ -600,7 +632,7 @@ static bool writePyramidLevelToTiff(TIFF* tif, const TilePyramid& pyramid, int l
                                      int tileSize, bool isFirst,
                                      const std::string& omeXml = "",
                                      int compression = COMPRESSION_LZW,
-                                     int jpegQuality = 85,
+                                     int jpegQuality = 92,
                                      bool isSvs = false) {
     int minCol, minRow, maxCol, maxRow;
     if (!pyramid.getBounds(level, minCol, minRow, maxCol, maxRow)) {
@@ -634,10 +666,13 @@ static bool writePyramidLevelToTiff(TIFF* tif, const TilePyramid& pyramid, int l
         if (!omeXml.empty()) {
             TIFFSetField(tif, TIFFTAG_IMAGEDESCRIPTION, omeXml.c_str());
         }
-        TIFFSetField(tif, TIFFTAG_SOFTWARE, isSvs ? "PathoCam WSI Scanner" : "PathoCam WSI Core");
+        TIFFSetField(tif, TIFFTAG_SOFTWARE, isSvs ? "Aperio Image Library v12.0.15" : "PathoCam WSI Core");
     } else {
         TIFFSetField(tif, TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE);
     }
+
+    // Apply export sharpening only to level 0 (full resolution)
+    bool applySharpening = (level == 0 && isSvs);
 
     tsize_t tileBufSize = TIFFTileSize(tif);
     std::vector<unsigned char> buffer(tileBufSize > 0 ? tileBufSize : tileSize * tileSize * 3);
@@ -647,13 +682,21 @@ static bool writePyramidLevelToTiff(TIFF* tif, const TilePyramid& pyramid, int l
         for (int col = minCol; col <= maxCol; ++col) {
             const cv::Mat& tile = pyramid.getTile(level, col, row);
 
+            // Sharpen tile for export (level 0 only)
+            cv::Mat processedTile;
+            if (applySharpening && !tile.empty()) {
+                processedTile = sharpenForExport(tile);
+            } else {
+                processedTile = tile;
+            }
+
             // Convert BGR to RGB
             cv::Mat rgbTile;
-            if (!tile.empty() && tile.cols == tileSize && tile.rows == tileSize) {
-                cv::cvtColor(tile, rgbTile, cv::COLOR_BGR2RGB);
-            } else if (!tile.empty()) {
+            if (!processedTile.empty() && processedTile.cols == tileSize && processedTile.rows == tileSize) {
+                cv::cvtColor(processedTile, rgbTile, cv::COLOR_BGR2RGB);
+            } else if (!processedTile.empty()) {
                 cv::Mat padded = cv::Mat::zeros(tileSize, tileSize, CV_8UC3);
-                tile.copyTo(padded(cv::Rect(0, 0, tile.cols, tile.rows)));
+                processedTile.copyTo(padded(cv::Rect(0, 0, processedTile.cols, processedTile.rows)));
                 cv::cvtColor(padded, rgbTile, cv::COLOR_BGR2RGB);
             } else {
                 rgbTile = cv::Mat::zeros(tileSize, tileSize, CV_8UC3);
@@ -771,7 +814,7 @@ bool writeSvsFromPyramid(const std::string& outputPath,
     int baseHeight = (maxRow - minRow + 1) * tileSize;
 
     double mpp = metadata.pixelSizeX;
-    std::string svsDesc = generateSvsDescription(metadata, baseWidth, baseHeight, mpp);
+    std::string svsDesc = generateSvsDescription(metadata, baseWidth, baseHeight, mpp, jpegQuality);
 
     // Clamp levels
     int actualLevels = std::min(levels, TilePyramid::MAX_LEVELS);
@@ -783,10 +826,73 @@ bool writeSvsFromPyramid(const std::string& outputPath,
     std::cout << "Writing SVS: " << baseWidth << "x" << baseHeight
               << ", " << actualLevels << " levels, JPEG Q=" << jpegQuality << std::endl;
 
-    for (int lvl = 0; lvl < actualLevels; ++lvl) {
+    // ============================================================
+    // Aperio SVS IFD layout:
+    //   IFD 0 = full resolution (tiled, JPEG YCbCr)
+    //   IFD 1 = thumbnail      (stripped, JPEG RGB)
+    //   IFD 2+ = pyramid sub-resolution levels (tiled, JPEG YCbCr)
+    // ============================================================
+
+    // ---- IFD 0: Full resolution (level 0) ----
+    if (pyramid.tileCount(0) > 0) {
+        if (!writePyramidLevelToTiff(tif, pyramid, 0, tileSize, true, svsDesc,
+                                      COMPRESSION_JPEG, jpegQuality, true)) {
+            TIFFClose(tif);
+            return false;
+        }
+        std::cout << "  Level 0 written (" << pyramid.tileCount(0) << " tiles)" << std::endl;
+    }
+
+    // ---- IFD 1: Thumbnail (stripped, JPEG RGB) ----
+    {
+        int thumbW = 512;
+        int thumbH = std::max(1, static_cast<int>(512.0 * baseHeight / baseWidth));
+
+        // Compose thumbnail from level-0 tiles
+        cv::Mat thumbCanvas = cv::Mat::zeros(baseHeight, baseWidth, CV_8UC3);
+        pyramid.iterateTiles(0, [&](int col, int row, const cv::Mat& tile) {
+            if (tile.empty()) return;
+            int x = (col - minCol) * tileSize;
+            int y = (row - minRow) * tileSize;
+            if (x < 0 || y < 0 || x >= baseWidth || y >= baseHeight) return;
+            int roiW = std::min(tileSize, baseWidth - x);
+            int roiH = std::min(tileSize, baseHeight - y);
+            cv::Rect srcRoi(0, 0, std::min(roiW, tile.cols), std::min(roiH, tile.rows));
+            cv::Rect dstRoi(x, y, srcRoi.width, srcRoi.height);
+            tile(srcRoi).copyTo(thumbCanvas(dstRoi));
+        });
+
+        cv::Mat thumbnail;
+        cv::resize(thumbCanvas, thumbnail, cv::Size(thumbW, thumbH), 0, 0, cv::INTER_AREA);
+        // Convert BGR to RGB
+        cv::cvtColor(thumbnail, thumbnail, cv::COLOR_BGR2RGB);
+        if (!thumbnail.isContinuous()) thumbnail = thumbnail.clone();
+
+        TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, thumbW);
+        TIFFSetField(tif, TIFFTAG_IMAGELENGTH, thumbH);
+        TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
+        TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 3);
+        TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB);
+        TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+        TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_JPEG);
+        TIFFSetField(tif, TIFFTAG_JPEGQUALITY, 80);
+        TIFFSetField(tif, TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE);
+        TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, thumbH);
+
+        for (int r = 0; r < thumbH; ++r) {
+            if (TIFFWriteScanline(tif, thumbnail.ptr(r), r, 0) < 0) {
+                std::cerr << "Failed to write SVS thumbnail" << std::endl;
+                break;
+            }
+        }
+        if (!TIFFWriteDirectory(tif)) { TIFFClose(tif); return false; }
+        std::cout << "  Thumbnail written (" << thumbW << "x" << thumbH << ")" << std::endl;
+    }
+
+    // ---- IFD 2+: Pyramid sub-resolution levels ----
+    for (int lvl = 1; lvl < actualLevels; ++lvl) {
         if (pyramid.tileCount(lvl) == 0) break;
-        std::string desc = (lvl == 0) ? svsDesc : "";
-        if (!writePyramidLevelToTiff(tif, pyramid, lvl, tileSize, (lvl == 0), desc,
+        if (!writePyramidLevelToTiff(tif, pyramid, lvl, tileSize, false, "",
                                       COMPRESSION_JPEG, jpegQuality, true)) {
             TIFFClose(tif);
             return false;

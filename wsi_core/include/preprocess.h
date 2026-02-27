@@ -71,6 +71,9 @@ cv::Mat unsharpMask(const cv::Mat& input, double sigma = 1.5, double amount = 0.
 // Sharpen frame for scan quality (stronger unsharp mask tuned for pathology).
 cv::Mat sharpenForScan(const cv::Mat& input);
 
+// Sharpen for final SVS/TIFF export (compensates for JPEG compression softening).
+cv::Mat sharpenForExport(const cv::Mat& input);
+
 // ==================== Quality Metrics ====================
 
 // Compute Laplacian variance to estimate blur. Returns a double; lower means blurrier.
