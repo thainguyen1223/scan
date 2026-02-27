@@ -299,7 +299,7 @@
                     prefixUrl: 'https://cdnjs.cloudflare.com/ajax/libs/openseadragon/4.1.0/images/',
                     tileSources: infoUrl,
                     showNavigator: navigatorVisible,
-                    navigatorPosition: 'BOTTOM_RIGHT',
+                    navigatorPosition: 'TOP_LEFT',
                     navigatorHeight: '120px',
                     navigatorWidth: '180px',
                     minZoomLevel: 0.1,
@@ -312,8 +312,8 @@
                     springStiffness: 12,
 
                     // Tile blending
-                    blendTime: 0.12,
-                    immediateRender: false,
+                    blendTime: 0.15,
+                    immediateRender: true,
 
                     // Disable OSD scroll zoom — we use our own
                     gestureSettingsMouse: {
@@ -328,12 +328,13 @@
                     zoomPerClick: 1.5,
 
                     // Tile loading
-                    imageLoaderLimit: 6,
-                    maxImageCacheCount: 500,
-                    timeout: 30000,
+                    imageLoaderLimit: 10,
+                    maxImageCacheCount: 1200,
+                    timeout: 60000,
                     placeholderFillStyle: '#0a0a14',
                     subPixelRoundingForTransparency:
-                        OpenSeadragon.SUBPIXEL_ROUNDING_OCCURRENCES.ALWAYS
+                        OpenSeadragon.SUBPIXEL_ROUNDING_OCCURRENCES.ALWAYS,
+                    smoothTileTransitionsEnabled: true
                 });
 
                 // Attach custom smooth scroll zoom

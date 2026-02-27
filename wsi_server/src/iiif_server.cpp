@@ -10,6 +10,7 @@
 #include <sstream>
 #include <regex>
 #include <filesystem>
+#include <iomanip>
 
 namespace wsi {
 
@@ -25,6 +26,9 @@ struct ImageInfo {
     std::vector<std::pair<int, int>> levelDimensions;  // width, height per level
     std::vector<bool> levelIsTiled;   // whether each level is tiled
     std::vector<uint16_t> levelCompression; // compression per level
+    std::vector<uint16_t> levelDirectoryIndex; // actual TIFF directory for each pyramid level
+    std::vector<std::pair<int, int>> levelTileSize; // per-level tile dimensions
+    std::vector<double> levelScaleFactors; // actual scale factor for each level
 };
 
 // Thread-safe TIFF handle pool - avoids open/close per tile
@@ -204,7 +208,7 @@ public:
         return false;
     }
 
-    // Load image info from OME-TIFF
+    // Load image info from OME-TIFF / SVS
     bool loadImageInfo(const std::string& path, ImageInfo& info) {
         TIFF* tif = TIFFOpen(path.c_str(), "r");
         if (!tif) return false;
@@ -212,52 +216,114 @@ public:
         info.path = path;
         info.numLevels = 0;
 
-        // Count directories (pyramid levels)
-        do {
+        // First pass: collect ALL TIFF directories
+        struct DirInfo {
+            uint16_t dirIndex;
             uint32_t width, height;
-            TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &width);
-            TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &height);
+            bool isTiled;
+            uint16_t compression;
+            uint32_t tileW, tileH;
+        };
+        std::vector<DirInfo> allDirs;
 
-            if (info.numLevels == 0) {
-                info.width = width;
-                info.height = height;
-
-                // Try to get tile size
-                uint32_t tileW, tileH;
-                if (TIFFGetField(tif, TIFFTAG_TILEWIDTH, &tileW) &&
-                    TIFFGetField(tif, TIFFTAG_TILELENGTH, &tileH)) {
-                    info.tileWidth = tileW;
-                    info.tileHeight = tileH;
-                }
+        uint16_t dirIdx = 0;
+        do {
+            DirInfo d;
+            d.dirIndex = dirIdx++;
+            TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &d.width);
+            TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &d.height);
+            d.isTiled = TIFFIsTiled(tif) != 0;
+            d.compression = 0;
+            TIFFGetField(tif, TIFFTAG_COMPRESSION, &d.compression);
+            d.tileW = 256; d.tileH = 256;
+            if (d.isTiled) {
+                TIFFGetField(tif, TIFFTAG_TILEWIDTH, &d.tileW);
+                TIFFGetField(tif, TIFFTAG_TILELENGTH, &d.tileH);
             }
-
-            // Record per-level info
-            info.levelDimensions.emplace_back(width, height);
-            info.levelIsTiled.push_back(TIFFIsTiled(tif) != 0);
-            uint16_t comp = 0;
-            TIFFGetField(tif, TIFFTAG_COMPRESSION, &comp);
-            info.levelCompression.push_back(comp);
-            info.numLevels++;
-
+            allDirs.push_back(d);
         } while (TIFFReadDirectory(tif));
 
         TIFFClose(tif);
+
+        if (allDirs.empty()) return false;
+
+        // Level 0 is always the first (largest) directory
+        auto& baseDir = allDirs[0];
+        info.width = baseDir.width;
+        info.height = baseDir.height;
+        info.tileWidth = baseDir.tileW;
+        info.tileHeight = baseDir.tileH;
+
+        // Filter pyramid levels: must be tiled and dimensions roughly consistent
+        // with being a downsample of the base image.
+        // SVS files have associated images (label, macro, thumbnail) that are
+        // either strip-based or have dimensions that don't fit the pyramid.
+        for (auto& d : allDirs) {
+            // For the base level, always include it even if strip-based
+            if (info.numLevels == 0) {
+                info.levelDimensions.emplace_back(d.width, d.height);
+                info.levelIsTiled.push_back(d.isTiled);
+                info.levelCompression.push_back(d.compression);
+                info.levelDirectoryIndex.push_back(d.dirIndex);
+                info.levelTileSize.emplace_back(d.tileW, d.tileH);
+                info.levelScaleFactors.push_back(1.0);
+                info.numLevels++;
+                continue;
+            }
+
+            // Skip non-tiled directories (likely label/macro/thumbnail)
+            if (!d.isTiled) continue;
+
+            // The pyramid level must be smaller than the base and roughly
+            // a power-of-2 downsample. Check if width is approximately
+            // baseWidth / 2^n for some n.
+            double scaleW = static_cast<double>(baseDir.width) / d.width;
+            double scaleH = static_cast<double>(baseDir.height) / d.height;
+
+            // Must be a downsample (scale > 1) and aspect ratio preserved
+            if (scaleW < 1.5 || scaleH < 1.5) continue;
+            double aspectDiff = std::abs(scaleW / scaleH - 1.0);
+            if (aspectDiff > 0.3) continue; // Aspect ratio too different -> associated image
+
+            // Must be smaller than previous pyramid level
+            auto& prevDim = info.levelDimensions.back();
+            if (d.width >= static_cast<uint32_t>(prevDim.first)) continue;
+
+            double sf = (scaleW + scaleH) / 2.0;
+            info.levelDimensions.emplace_back(d.width, d.height);
+            info.levelIsTiled.push_back(d.isTiled);
+            info.levelCompression.push_back(d.compression);
+            info.levelDirectoryIndex.push_back(d.dirIndex);
+            info.levelTileSize.emplace_back(d.tileW, d.tileH);
+            info.levelScaleFactors.push_back(sf);
+            info.numLevels++;
+        }
+
         return info.numLevels > 0;
     }
 
-    // Read tile from TIFF using handle pool
+    // Read tile from TIFF using handle pool.
+    // Uses TIFFReadRGBATile for ALL tiled levels — handles every color format
+    // (JPEG/YCbCr, LZW/RGB, Deflate, etc.) correctly and returns BGR for OpenCV.
     cv::Mat readTile(const ImageInfo& info, int level, int tileX, int tileY) {
+        if (level < 0 || level >= info.numLevels) return cv::Mat();
+
         TIFF* tif = tiffPool_.acquire(info.path);
         if (!tif) return cv::Mat();
 
-        // Go to correct directory (level)
-        TIFFSetDirectory(tif, static_cast<uint16_t>(level));
+        // Go to correct TIFF directory (may differ from level index for SVS files)
+        uint16_t dirIndex = info.levelDirectoryIndex[level];
+        if (!TIFFSetDirectory(tif, dirIndex)) {
+            std::cerr << "readTile: TIFFSetDirectory(" << dirIndex << ") failed\n";
+            tiffPool_.release(info.path, tif);
+            return cv::Mat();
+        }
 
         int levelW = info.levelDimensions[level].first;
         int levelH = info.levelDimensions[level].second;
 
-        // Use level-specific tile size
-        uint32_t lvlTileW = info.tileWidth, lvlTileH = info.tileHeight;
+        // Re-read tile size from actual TIFF directory
+        uint32_t lvlTileW = 256, lvlTileH = 256;
         TIFFGetField(tif, TIFFTAG_TILEWIDTH, &lvlTileW);
         TIFFGetField(tif, TIFFTAG_TILELENGTH, &lvlTileH);
 
@@ -274,57 +340,44 @@ public:
 
         cv::Mat tile;
 
-        // Check if tiled TIFF
         if (TIFFIsTiled(tif)) {
-            // Check compression type and photometric
-            uint16_t compression = 0, photometric = 0;
-            TIFFGetField(tif, TIFFTAG_COMPRESSION, &compression);
-            TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &photometric);
-
-            // For JPEG-compressed YCbCr tiles, use TIFFReadRGBATile for correct color
-            if (compression == COMPRESSION_JPEG || photometric == PHOTOMETRIC_YCBCR) {
-                std::vector<uint32_t> rgbaBuf(lvlTileW * lvlTileH);
-                if (TIFFReadRGBATile(tif, x, y, rgbaBuf.data())) {
-                    tile = cv::Mat(static_cast<int>(lvlTileH), static_cast<int>(lvlTileW), CV_8UC3);
-                    for (int row = 0; row < static_cast<int>(lvlTileH); ++row) {
-                        uint32_t* src = rgbaBuf.data() + (lvlTileH - 1 - row) * lvlTileW;
-                        unsigned char* dst = tile.ptr<unsigned char>(row);
-                        for (int col = 0; col < static_cast<int>(lvlTileW); ++col) {
-                            uint32_t pixel = src[col];
-                            dst[col * 3 + 0] = TIFFGetB(pixel);
-                            dst[col * 3 + 1] = TIFFGetG(pixel);
-                            dst[col * 3 + 2] = TIFFGetR(pixel);
-                        }
-                    }
-                    if (w < static_cast<int>(lvlTileW) || h < static_cast<int>(lvlTileH)) {
-                        tile = tile(cv::Rect(0, 0, w, h)).clone();
+            // TIFFReadRGBATile handles ALL compression and color formats:
+            // JPEG/YCbCr, LZW/RGB, Deflate, uncompressed, etc.
+            // Returns RGBA in bottom-up row order.
+            std::vector<uint32_t> rgbaBuf(lvlTileW * lvlTileH);
+            if (TIFFReadRGBATile(tif, x, y, rgbaBuf.data())) {
+                tile = cv::Mat(static_cast<int>(lvlTileH), static_cast<int>(lvlTileW), CV_8UC3);
+                for (int row = 0; row < static_cast<int>(lvlTileH); ++row) {
+                    // Bottom-up → top-down flip
+                    uint32_t* src = rgbaBuf.data() + (lvlTileH - 1 - row) * lvlTileW;
+                    unsigned char* dst = tile.ptr<unsigned char>(row);
+                    for (int col = 0; col < static_cast<int>(lvlTileW); ++col) {
+                        uint32_t pixel = src[col];
+                        dst[col * 3 + 0] = TIFFGetB(pixel);  // OpenCV Blue
+                        dst[col * 3 + 1] = TIFFGetG(pixel);  // OpenCV Green
+                        dst[col * 3 + 2] = TIFFGetR(pixel);  // OpenCV Red
                     }
                 }
-            } else {
-                TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
-                tsize_t tileSize = TIFFTileSize(tif);
-                std::vector<unsigned char> buffer(tileSize);
-
-                if (TIFFReadTile(tif, buffer.data(), x, y, 0, 0) > 0) {
-                    uint16_t samplesPerPixel = 3;
-                    TIFFGetField(tif, TIFFTAG_SAMPLESPERPIXEL, &samplesPerPixel);
-                    int type = (samplesPerPixel == 3) ? CV_8UC3 : CV_8UC1;
-                    tile = cv::Mat(static_cast<int>(lvlTileH), static_cast<int>(lvlTileW), type, buffer.data()).clone();
-                    if (w < static_cast<int>(lvlTileW) || h < static_cast<int>(lvlTileH)) {
-                        tile = tile(cv::Rect(0, 0, w, h)).clone();
-                    }
+                // Crop edge tiles (garbage pixels beyond image boundary)
+                if (w < static_cast<int>(lvlTileW) || h < static_cast<int>(lvlTileH)) {
+                    tile = tile(cv::Rect(0, 0, w, h)).clone();
                 }
             }
         } else {
-            uint16_t samplesPerPixel = 3;
-            TIFFGetField(tif, TIFFTAG_SAMPLESPERPIXEL, &samplesPerPixel);
-            int type = (samplesPerPixel == 3) ? CV_8UC3 : CV_8UC1;
-            tile = cv::Mat(h, w, type);
-            tsize_t scanlineSize = TIFFScanlineSize(tif);
-            std::vector<unsigned char> scanline(scanlineSize);
-            for (int row = 0; row < h; ++row) {
-                if (TIFFReadScanline(tif, scanline.data(), y + row) > 0) {
-                    memcpy(tile.ptr(row), scanline.data() + x * samplesPerPixel, w * samplesPerPixel);
+            // Strip-based level: read using TIFFReadRGBAImageOriented
+            // (handles all color formats, returns top-left oriented RGBA)
+            std::vector<uint32_t> rgbaBuf(levelW * levelH);
+            if (TIFFReadRGBAImageOriented(tif, levelW, levelH, rgbaBuf.data(), ORIENTATION_TOPLEFT)) {
+                tile = cv::Mat(h, w, CV_8UC3);
+                for (int row = 0; row < h; ++row) {
+                    uint32_t* src = rgbaBuf.data() + (y + row) * levelW + x;
+                    unsigned char* dst = tile.ptr<unsigned char>(row);
+                    for (int col = 0; col < w; ++col) {
+                        uint32_t pixel = src[col];
+                        dst[col * 3 + 0] = TIFFGetB(pixel);
+                        dst[col * 3 + 1] = TIFFGetG(pixel);
+                        dst[col * 3 + 2] = TIFFGetR(pixel);
+                    }
                 }
             }
         }
@@ -352,7 +405,10 @@ public:
         json << "    \"scaleFactors\": [";
         for (int i = 0; i < info.numLevels; ++i) {
             if (i > 0) json << ", ";
-            json << (1 << i);
+            // Use exact dimension ratio for scale factor (round to nearest int)
+            double sf = static_cast<double>(info.width) / info.levelDimensions[i].first;
+            int sfInt = std::max(1, static_cast<int>(std::round(sf)));
+            json << sfInt;
         }
         json << "]\n";
         json << "  }],\n";
@@ -480,44 +536,51 @@ public:
             parseSize(size, regionW, regionH, targetW, targetH);
 
             // Select best pyramid level: pick the highest level (most downsampled)
-            // whose scale factor does not exceed the requested downsampling
+            // whose resolution is still sufficient for the requested output
             double requestedSF = static_cast<double>(regionW) / std::max(targetW, 1);
             int level = 0;
             for (int l = 1; l < info.numLevels; ++l) {
-                if ((1 << l) <= requestedSF * 1.01) {
+                // Use exact dimension ratio for accurate level selection
+                double levelSF = static_cast<double>(info.width) / info.levelDimensions[l].first;
+                if (levelSF <= requestedSF * 1.01) {
                     level = l;
                 } else {
                     break;
                 }
             }
 
-            // Convert region to level coordinates
-            int scale = 1 << level;
-            int x = regionX / scale;
-            int y = regionY / scale;
-            int w = regionW / scale;
-            int h = regionH / scale;
-
-            // Clamp to level dimensions
+            // Convert region to level coordinates using EXACT dimension ratios.
+            // We compute endpoints (x_end, y_end) instead of width directly
+            // so that adjacent tiles share exact pixel boundaries (no overlap/gap).
             int levelW = info.levelDimensions[level].first;
             int levelH = info.levelDimensions[level].second;
-            w = std::min(w, levelW - x);
-            h = std::min(h, levelH - y);
-            if (w <= 0 || h <= 0) {
-                res.status = 400;
-                return;
-            }
+            int x = static_cast<int>(static_cast<double>(regionX) * levelW / info.width);
+            int y = static_cast<int>(static_cast<double>(regionY) * levelH / info.height);
+            int x_end = static_cast<int>(static_cast<double>(regionX + regionW) * levelW / info.width);
+            int y_end = static_cast<int>(static_cast<double>(regionY + regionH) * levelH / info.height);
+
+            // Clamp endpoints to level dimensions
+            x = std::max(0, std::min(x, levelW - 1));
+            y = std::max(0, std::min(y, levelH - 1));
+            x_end = std::max(x + 1, std::min(x_end, levelW));
+            y_end = std::max(y + 1, std::min(y_end, levelH));
+            int w = x_end - x;
+            int h = y_end - y;
+
+            // Use per-level tile size for compositing
+            int lvlTileW = info.levelTileSize[level].first;
+            int lvlTileH = info.levelTileSize[level].second;
 
             // Calculate tiles needed
-            int startTileX = x / info.tileWidth;
-            int startTileY = y / info.tileHeight;
-            int endTileX = (x + w - 1) / info.tileWidth;
-            int endTileY = (y + h - 1) / info.tileHeight;
+            int startTileX = x / lvlTileW;
+            int startTileY = y / lvlTileH;
+            int endTileX = (x + w - 1) / lvlTileW;
+            int endTileY = (y + h - 1) / lvlTileH;
 
             // Composite tiles
             cv::Mat composite = cv::Mat::zeros(
-                (endTileY - startTileY + 1) * info.tileHeight,
-                (endTileX - startTileX + 1) * info.tileWidth,
+                (endTileY - startTileY + 1) * lvlTileH,
+                (endTileX - startTileX + 1) * lvlTileW,
                 CV_8UC3);
 
             for (int ty = startTileY; ty <= endTileY; ++ty) {
@@ -533,17 +596,36 @@ public:
                     }
 
                     if (!tile.empty()) {
-                        int destX = (tx - startTileX) * info.tileWidth;
-                        int destY = (ty - startTileY) * info.tileHeight;
-                        cv::Rect roi(destX, destY, tile.cols, tile.rows);
-                        tile.copyTo(composite(roi));
+                        // Ensure tile is 3-channel BGR for compositing
+                        if (tile.channels() == 1) {
+                            cv::cvtColor(tile, tile, cv::COLOR_GRAY2BGR);
+                        } else if (tile.channels() == 4) {
+                            cv::cvtColor(tile, tile, cv::COLOR_BGRA2BGR);
+                        }
+                        int destX = (tx - startTileX) * lvlTileW;
+                        int destY = (ty - startTileY) * lvlTileH;
+                        // Handle edge tiles that may be smaller
+                        int copyW = std::min(tile.cols, composite.cols - destX);
+                        int copyH = std::min(tile.rows, composite.rows - destY);
+                        if (copyW > 0 && copyH > 0) {
+                            cv::Rect roi(destX, destY, copyW, copyH);
+                            tile(cv::Rect(0, 0, copyW, copyH)).copyTo(composite(roi));
+                        }
                     }
                 }
             }
 
-            // Crop to exact region
-            int cropX = x - startTileX * info.tileWidth;
-            int cropY = y - startTileY * info.tileHeight;
+            // Crop to exact region (with safety bounds)
+            int cropX = x - startTileX * lvlTileW;
+            int cropY = y - startTileY * lvlTileH;
+            cropX = std::max(0, std::min(cropX, composite.cols - 1));
+            cropY = std::max(0, std::min(cropY, composite.rows - 1));
+            w = std::min(w, composite.cols - cropX);
+            h = std::min(h, composite.rows - cropY);
+            if (w <= 0 || h <= 0) {
+                res.status = 400;
+                return;
+            }
             cv::Mat cropped = composite(cv::Rect(cropX, cropY, w, h)).clone();
 
             // Resize to requested output size if needed
@@ -573,7 +655,7 @@ public:
             std::string contentType;
 
             if (format == "jpg" || format == "jpeg") {
-                std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, 75};
+                std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, 90};
                 cv::imencode(".jpg", cropped, buffer, params);
                 contentType = "image/jpeg";
             } else if (format == "png") {
@@ -685,7 +767,16 @@ std::string IIIFServer::registerImage(const std::string& imagePath) {
     impl_->images_[info.id] = info;
 
     std::cout << "Registered image: " << info.id << " (" << info.width << "x"
-              << info.height << ", " << info.numLevels << " levels)" << std::endl;
+              << info.height << ", " << info.numLevels << " pyramid levels, tile "
+              << info.tileWidth << "x" << info.tileHeight << ")" << std::endl;
+    for (int i = 0; i < info.numLevels; ++i) {
+        std::cout << "  Level " << i << ": " << info.levelDimensions[i].first << "x"
+                  << info.levelDimensions[i].second << " (dir=" << info.levelDirectoryIndex[i]
+                  << ", tile=" << info.levelTileSize[i].first << "x" << info.levelTileSize[i].second
+                  << ", sf=" << std::fixed << std::setprecision(1) << info.levelScaleFactors[i]
+                  << ")" << std::endl;
+    }
+    std::cout << std::defaultfloat;
 
     return info.id;
 }
@@ -714,8 +805,8 @@ void IIIFServer::run() {
     impl_->running_ = true;
 
     std::string displayHost = (impl_->config_.host == "0.0.0.0") ? "localhost" : impl_->config_.host;
-    std::cout << "IIIF Server starting on http://" << displayHost
-              << ":" << impl_->config_.port << impl_->config_.basePath << std::endl;
+    std::cout << "Server starting on http://" << displayHost
+              << ":" << impl_->config_.port << "/" << std::endl;
 
     impl_->server_->listen(impl_->config_.host, impl_->config_.port);
     impl_->running_ = false;
@@ -727,8 +818,8 @@ void IIIFServer::start() {
 
     impl_->serverThread_ = std::thread([this]() {
         std::string displayHost = (impl_->config_.host == "0.0.0.0") ? "localhost" : impl_->config_.host;
-        std::cout << "IIIF Server starting on http://" << displayHost
-                  << ":" << impl_->config_.port << impl_->config_.basePath << std::endl;
+        std::cout << "Server starting on http://" << displayHost
+                  << ":" << impl_->config_.port << "/" << std::endl;
         impl_->server_->listen(impl_->config_.host, impl_->config_.port);
         impl_->running_ = false;
     });
