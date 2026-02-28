@@ -28,20 +28,48 @@ cv::Mat PhaseCorrelator::prepareFrame(const cv::Mat& frame, double& scale) {
 
     cv::Mat processed;
 
-    if (gray.cols >= processingSize_.width && gray.rows >= processingSize_.height) {
-        // CENTER CROP at full resolution — eliminates scale-up error.
-        // Resize (2448→512) makes 1px error at 512px = 4.8px at full-res.
-        // Center crop keeps scale=1.0 so translation is returned in exact full-res pixels.
-        int cx = (gray.cols - processingSize_.width) / 2;
-        int cy = (gray.rows - processingSize_.height) / 2;
-        processed = gray(cv::Rect(cx, cy, processingSize_.width, processingSize_.height)).clone();
-        scale = 1.0;
+    // RESIZE (downsample) to processing size instead of center-crop.
+    //
+    // Center-crop was limited to detecting shifts ≤ N/2 (256px for 512x512).
+    // At 40x magnification, each pixel covers 4× less physical area than 10x,
+    // so the same physical stage movement produces 4× more pixel shift.
+    // This easily exceeds 256px, causing phase correlation aliasing
+    // (detected shift wraps around to near-zero).
+    //
+    // Resizing the FULL frame down to the processing window allows detecting
+    // shifts up to ~50% of the original frame size (originalSize/2), regardless
+    // of magnification.  The small accuracy cost (~2px at 2× downscale) is
+    // negligible for stitching and is recovered by sub-pixel refinement.
+
+    double scaleX = static_cast<double>(processingSize_.width)  / gray.cols;
+    double scaleY = static_cast<double>(processingSize_.height) / gray.rows;
+    scale = std::min(scaleX, scaleY);   // uniform scale, fit larger dimension
+
+    if (scale >= 1.0) {
+        // Frame is smaller or equal to processing window — use directly or upscale
+        if (gray.size() == processingSize_) {
+            processed = gray.clone();
+            scale = 1.0;
+        } else {
+            cv::resize(gray, processed, processingSize_, 0, 0, cv::INTER_LINEAR);
+        }
     } else {
-        // Frame is smaller than processing window — resize up (rare, non-ToupCam)
-        double scaleX = static_cast<double>(processingSize_.width) / gray.cols;
-        double scaleY = static_cast<double>(processingSize_.height) / gray.rows;
-        scale = std::min(scaleX, scaleY);
-        cv::resize(gray, processed, processingSize_, 0, 0, cv::INTER_LINEAR);
+        // Frame is larger — downscale uniformly, center in processing canvas
+        int newW = static_cast<int>(std::round(gray.cols * scale));
+        int newH = static_cast<int>(std::round(gray.rows * scale));
+        // Clamp to processing size
+        newW = std::min(newW, processingSize_.width);
+        newH = std::min(newH, processingSize_.height);
+
+        cv::Mat resized;
+        cv::resize(gray, resized, cv::Size(newW, newH), 0, 0, cv::INTER_AREA);
+
+        // Center the resized image in the processing window (zero-pad borders)
+        // Both frames get identical padding, so the shift is unaffected.
+        processed = cv::Mat::zeros(processingSize_, CV_8UC1);
+        int offsetX = (processingSize_.width  - newW) / 2;
+        int offsetY = (processingSize_.height - newH) / 2;
+        resized.copyTo(processed(cv::Rect(offsetX, offsetY, newW, newH)));
     }
 
     // Zero out very dark pixels (circular FOV black border exclusion)
