@@ -210,8 +210,11 @@ void StitcherPipeline::stitcherLoop() {
         // Preprocess: FOV crop, flat-field, exposure compensation
         cv::Mat preprocessed = preprocessFrame(rawFrame);
 
-        // Process the preprocessed frame (skip internal preprocessing)
-        ProcessResult result = processFrame(preprocessed, /*alreadyPreprocessed=*/true);
+        // Post-processing: brightness, contrast, saturation
+        cv::Mat postProcessed = postProcessFrame(preprocessed);
+
+        // Process the post-processed frame (skip internal preprocessing)
+        ProcessResult result = processFrame(postProcessed, /*alreadyPreprocessed=*/true);
 
         // Compute timing
         auto t1 = std::chrono::steady_clock::now();
@@ -225,8 +228,8 @@ void StitcherPipeline::stitcherLoop() {
         double sinceLastLive = std::chrono::duration<double, std::milli>(nowLive - lastLiveEmit_).count();
         if (sinceLastLive >= 33.0) {
             // World dimensions = cropped frame size (same as inserted tiles)
-            double worldW = preprocessed.cols;
-            double worldH = preprocessed.rows;
+            double worldW = postProcessed.cols;
+            double worldH = postProcessed.rows;
 
             // Position: tiles are placed at globalPosition + CANVAS_OFFSET;
             // the live frame uses the same coordinate space.
@@ -235,12 +238,12 @@ void StitcherPipeline::stitcherLoop() {
 
             // Downscale display frame to max 1024 on longest side
             cv::Mat displayFrame;
-            int maxDim = std::max(preprocessed.cols, preprocessed.rows);
+            int maxDim = std::max(postProcessed.cols, postProcessed.rows);
             if (maxDim > 1024) {
                 double s = 1024.0 / maxDim;
-                cv::resize(preprocessed, displayFrame, cv::Size(), s, s, cv::INTER_AREA);
+                cv::resize(postProcessed, displayFrame, cv::Size(), s, s, cv::INTER_AREA);
             } else {
-                displayFrame = preprocessed;
+                displayFrame = postProcessed;
             }
 
             emit liveFrameReady(displayFrame, liveX, liveY, worldW, worldH);
@@ -480,6 +483,46 @@ cv::Mat StitcherPipeline::preprocessFrame(const cv::Mat& raw) {
     }
 
     return frame;
+}
+
+cv::Mat StitcherPipeline::postProcessFrame(const cv::Mat& frame) {
+    PipelineConfig cfg;
+    {
+        std::lock_guard<std::mutex> lk(configMutex_);
+        cfg = config_;
+    }
+
+    // Skip if all adjustments are zero (fast path)
+    if (std::abs(cfg.brightness) < 1.0 &&
+        std::abs(cfg.contrast)   < 1.0 &&
+        std::abs(cfg.saturation) < 1.0)
+        return frame;
+
+    cv::Mat result = frame;
+
+    // Brightness and contrast: out = alpha * in + beta
+    //   alpha = contrast multiplier (1.0 = no change)
+    //   beta  = brightness offset
+    if (std::abs(cfg.brightness) >= 1.0 || std::abs(cfg.contrast) >= 1.0) {
+        double alpha = 1.0 + cfg.contrast / 100.0;   // range [0.0, 2.0]
+        double beta  = cfg.brightness * 2.55;          // range [-255, +255]
+        result = result.clone();
+        result.convertTo(result, -1, alpha, beta);
+    }
+
+    // Saturation: scale S channel in HSV space
+    if (std::abs(cfg.saturation) >= 1.0) {
+        cv::Mat hsv;
+        cv::cvtColor(result, hsv, cv::COLOR_BGR2HSV);
+        std::vector<cv::Mat> channels;
+        cv::split(hsv, channels);
+        double satFactor = 1.0 + cfg.saturation / 100.0;  // range [0.0, 2.0]
+        channels[1].convertTo(channels[1], -1, satFactor, 0);
+        cv::merge(channels, hsv);
+        cv::cvtColor(hsv, result, cv::COLOR_HSV2BGR);
+    }
+
+    return result;
 }
 
 double StitcherPipeline::computeBlurScore(const cv::Mat& gray) {

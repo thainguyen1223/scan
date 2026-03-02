@@ -8,14 +8,14 @@ void printUsage(const char* programName) {
     std::cout << "PathoCam IIIF Tile Server\n\n";
     std::cout << "Usage: " << programName << " [options] <image_files...>\n\n";
     std::cout << "Options:\n";
-    std::cout << "  -p, --port <port>      Server port (default: 8080)\n";
+    std::cout << "  -p, --port <port>      Server port (default: 9090)\n";
     std::cout << "  -h, --host <host>      Server host (default: 0.0.0.0)\n";
     std::cout << "  -d, --dir <directory>  Directory containing OME-TIFF images\n";
     std::cout << "  -w, --web <directory>  Static files directory (default: ./web)\n";
     std::cout << "  -c, --cache <size>     Tile cache size (default: 1000)\n";
     std::cout << "  --help                 Show this help message\n\n";
     std::cout << "Example:\n";
-    std::cout << "  " << programName << " -p 8080 slide1.ome.tiff slide2.ome.tiff\n";
+    std::cout << "  " << programName << " -p 9090 slide1.ome.tiff slide2.ome.tiff\n";
     std::cout << "  " << programName << " -d /path/to/images\n";
 }
 

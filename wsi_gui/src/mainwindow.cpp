@@ -231,6 +231,15 @@ void MainWindow::createDockWidgets() {
     connect(acquisitionPanel_, &AcquisitionPanel::liveFrameUpdated, this, &MainWindow::onLiveFrameUpdated);
     connect(acquisitionPanel_, &AcquisitionPanel::backgroundUpdated, this, &MainWindow::onBackgroundUpdated);
 
+    // Live-update pipeline config when post-processing sliders change
+    connect(acquisitionPanel_, &AcquisitionPanel::configChanged, this, [this]() {
+        if (pipeline_) {
+            wsi::PipelineConfig cfg = acquisitionPanel_->toPipelineConfig();
+            if (calibration_.isValid()) cfg.enableFlatField = true;
+            pipeline_->setConfig(cfg);
+        }
+    });
+
     // Tab docks on the left
     tabifyDockWidget(cameraDock_, stageDock_);
     cameraDock_->raise();

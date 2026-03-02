@@ -11,7 +11,7 @@ namespace wsi {
 class IIIFServer {
 public:
     struct Config {
-        int port = 8080;
+        int port = 9090;
         std::string host = "0.0.0.0";
         std::string basePath = "/iiif";
         std::string imagesDir = "./images";

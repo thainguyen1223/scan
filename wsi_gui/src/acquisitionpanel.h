@@ -4,6 +4,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QDoubleSpinBox>
+#include <QSlider>
 #include <QProgressBar>
 #include <QLabel>
 #include <QTimer>
@@ -39,6 +40,7 @@ signals:
     void liveFrameUpdated(const QImage& frame, double posX, double posY, double scale);
     void backgroundUpdated(const QImage& background, double originX, double originY, double worldScale);
     void requestFrame();
+    void configChanged();  // Emitted when any setting (including post-processing) changes
 
 public slots:
     void startScanning();
@@ -79,6 +81,15 @@ private:
     QDoubleSpinBox* minMovement_;
     QDoubleSpinBox* maxMovement_;
     QSpinBox* minMatches_;
+
+    // UI elements - Post-processing
+    QSlider* brightnessSlider_;
+    QSlider* contrastSlider_;
+    QSlider* saturationSlider_;
+    QLabel* brightnessValueLabel_;
+    QLabel* contrastValueLabel_;
+    QLabel* saturationValueLabel_;
+    QPushButton* resetPostProcessBtn_;
 
     // UI elements - Control
     QPushButton* startBtn_;

@@ -229,6 +229,54 @@ void AcquisitionPanel::setupUI() {
     connect(maxMovement_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &AcquisitionPanel::updateConfig);
     connect(minMatches_, QOverload<int>::of(&QSpinBox::valueChanged), this, &AcquisitionPanel::updateConfig);
 
+    // Post-processing group
+    auto* postProcessGroup = new QGroupBox("Post-processing");
+    auto* postProcessLayout = new QFormLayout(postProcessGroup);
+
+    // Helper lambda: create a labeled slider row
+    auto makeSliderRow = [&](const QString& label, QSlider*& slider, QLabel*& valueLabel) {
+        auto* row = new QHBoxLayout();
+        slider = new QSlider(Qt::Horizontal);
+        slider->setRange(-100, 100);
+        slider->setValue(0);
+        slider->setTickPosition(QSlider::NoTicks);
+        valueLabel = new QLabel("0");
+        valueLabel->setFixedWidth(30);
+        valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        row->addWidget(slider);
+        row->addWidget(valueLabel);
+        postProcessLayout->addRow(label, row);
+    };
+
+    makeSliderRow("Brightness:", brightnessSlider_, brightnessValueLabel_);
+    makeSliderRow("Contrast:",   contrastSlider_,   contrastValueLabel_);
+    makeSliderRow("Saturation:", saturationSlider_,  saturationValueLabel_);
+
+    resetPostProcessBtn_ = new QPushButton("Reset");
+    resetPostProcessBtn_->setToolTip("Reset brightness, contrast and saturation to defaults");
+    postProcessLayout->addRow("", resetPostProcessBtn_);
+
+    layout->addWidget(postProcessGroup);
+
+    // Connect post-processing sliders
+    connect(brightnessSlider_, &QSlider::valueChanged, this, [this](int v) {
+        brightnessValueLabel_->setText(QString::number(v));
+        emit configChanged();
+    });
+    connect(contrastSlider_, &QSlider::valueChanged, this, [this](int v) {
+        contrastValueLabel_->setText(QString::number(v));
+        emit configChanged();
+    });
+    connect(saturationSlider_, &QSlider::valueChanged, this, [this](int v) {
+        saturationValueLabel_->setText(QString::number(v));
+        emit configChanged();
+    });
+    connect(resetPostProcessBtn_, &QPushButton::clicked, this, [this]() {
+        brightnessSlider_->setValue(0);
+        contrastSlider_->setValue(0);
+        saturationSlider_->setValue(0);
+    });
+
     // Control group
     auto* controlGroup = new QGroupBox("Control");
     auto* controlLayout = new QVBoxLayout(controlGroup);
@@ -462,6 +510,10 @@ wsi::PipelineConfig AcquisitionPanel::toPipelineConfig() const {
     cfg.blurThreshold = blurThreshold_->value();
     cfg.minMovement   = minMovement_->value();
     cfg.maxMovement   = maxMovement_->value();
+    // Post-processing
+    cfg.brightness  = static_cast<double>(brightnessSlider_->value());
+    cfg.contrast    = static_cast<double>(contrastSlider_->value());
+    cfg.saturation  = static_cast<double>(saturationSlider_->value());
     // All other settings (phase correlator, FOV crop, keyframes, etc.)
     // use the optimized defaults from PipelineConfig struct
     return cfg;

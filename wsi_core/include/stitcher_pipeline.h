@@ -65,6 +65,11 @@ struct PipelineConfig {
 
     // Capture thread timing
     int captureIntervalMs = 0;          // 0 = as fast as camera allows
+
+    // Post-processing adjustments (applied after preprocessing, before stitching)
+    double brightness = 0.0;            // -100 to +100 (0 = no change)
+    double contrast   = 0.0;            // -100 to +100 (0 = no change)
+    double saturation = 0.0;            // -100 to +100 (0 = no change)
 };
 
 // ─── Status snapshot (emitted to GUI) ───────────────────────────
@@ -181,6 +186,7 @@ private:
 
     // ── Internal helpers ────────────────────────────────────────
     cv::Mat preprocessFrame(const cv::Mat& raw);
+    cv::Mat postProcessFrame(const cv::Mat& frame);
     double computeBlurScore(const cv::Mat& gray);
     bool tryPhaseCorrelation(const cv::Mat& current, cv::Point2d& offset, double& confidence);
     bool tryORBFallback(const cv::Mat& current, cv::Point2d& offset, int& matchCount);
