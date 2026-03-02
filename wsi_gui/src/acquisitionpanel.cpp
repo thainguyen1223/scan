@@ -547,12 +547,11 @@ void AcquisitionPanel::updatePipelineStatus(const wsi::PipelineStatus& status) {
 }
 
 void AcquisitionPanel::configureForScanning() {
-    // Configure camera for fast exposure to minimize motion blur
-    // Promicra recommends exposure time <= 1ms for smooth scanning
+    // Configure camera for optimal scanning performance across all ToupTek models
+    // Tested: E3ISPM09000KPA/KPB (9MP), E3ISPM05000KPA (5MP)
 
     std::cout << "=== Scanning Configuration ===" << std::endl;
 
-    // Get current camera format to check resolution
     if (camera_ && camera_->isOpen()) {
         // Flush any pending frames to start fresh
         camera_->flushFrames();
@@ -561,27 +560,51 @@ void AcquisitionPanel::configureForScanning() {
         auto format = camera_->getCurrentFormat();
         std::cout << "Current resolution: " << format.width << "x" << format.height << std::endl;
 
-        // For high-res cameras (> 2MP), recommend using a lower resolution
-        if (format.width > 2048 || format.height > 1200) {
-            std::cout << "HIGH-RES CAMERA DETECTED: " << format.width << "x" << format.height << std::endl;
-            std::cout << "  - Processing is optimized with auto-downscaling" << std::endl;
-            std::cout << "  - For best FPS, consider using 2048x1080 or lower" << std::endl;
+        // === AUTO-OPTIMIZE RESOLUTION FOR SCANNING ===
+        // For cameras with high resolution, automatically switch to a lower
+        // resolution that gives better FPS.  This is critical for cameras like
+        // E3ISPM05000KPA (2592x1944) which barely reach 30fps at full res.
+        // Target: width <= 2048 to ensure >= 30 FPS on most ToupTek cameras.
+        if (format.width > 2048 || format.height > 1536) {
+            std::cout << "HIGH-RES DETECTED (" << format.width << "x" << format.height
+                      << ") - looking for faster resolution..." << std::endl;
+
+            // Try resolution index 1 (second-highest, typically ~2048px or lower)
+            bool switched = camera_->setResolutionIndex(1);
+            if (switched) {
+                auto newFormat = camera_->getCurrentFormat();
+                std::cout << "  - Switched to " << newFormat.width << "x" << newFormat.height
+                          << " for better FPS" << std::endl;
+
+                // If still too large, try index 2
+                if (newFormat.width > 2048 || newFormat.height > 1536) {
+                    switched = camera_->setResolutionIndex(2);
+                    if (switched) {
+                        newFormat = camera_->getCurrentFormat();
+                        std::cout << "  - Switched to " << newFormat.width << "x" << newFormat.height << std::endl;
+                    }
+                }
+            }
         }
 
-        // Try to set fast exposure (1ms = 1000 microseconds)
-        // This requires manual exposure mode
-        camera_->setExposure(-10.0, false);  // -10 log2 ≈ ~1ms exposure
-
-        std::cout << "  - Exposure set to fast mode (~1ms)" << std::endl;
+        // === EXPOSURE: Keep auto-exposure for universal compatibility ===
+        // Don't force manual exposure — different cameras and microscope
+        // setups have different light levels.  Auto-exposure with reasonable
+        // limits gives the best results across all ToupTek camera models.
+        // The ToupCam SDK's auto-exposure (set in toupcam_acquisition::open)
+        // already limits exposure to 30ms / gain 250 which caps at ~30fps.
+        // Just log the current setting.
+        std::cout << "  - Using auto-exposure (set by camera SDK)" << std::endl;
+        std::cout << "  - For sharper images: increase illumination brightness" << std::endl;
     }
 
     // Configure ManualStitcher for high-res camera optimization
     if (stitcher_) {
         auto config = stitcher_->getConfig();
 
-        // Enable auto-downscaling for processing (critical for 9MP cameras)
+        // Enable auto-downscaling for processing (critical for all cameras)
         config.autoDownscaleForProcessing = true;
-        config.maxProcessingWidth = 1920;   // Process at 1920x1080 for speed
+        config.maxProcessingWidth = 1920;
         config.maxProcessingHeight = 1080;
 
         stitcher_->setConfig(config);
@@ -589,8 +612,8 @@ void AcquisitionPanel::configureForScanning() {
                   << "x" << config.maxProcessingHeight << " for feature detection" << std::endl;
     }
 
-    std::cout << "For best results like Promicra PRO-SCAN:" << std::endl;
-    std::cout << "  - Exposure time should be <= 1ms" << std::endl;
+    std::cout << "Tips for best scanning performance:" << std::endl;
+    std::cout << "  - Check 'High FPS' in Camera panel for lower-res cameras" << std::endl;
     std::cout << "  - Increase illumination brightness" << std::endl;
     std::cout << "  - Move stage slowly and steadily" << std::endl;
     std::cout << "===============================" << std::endl;
