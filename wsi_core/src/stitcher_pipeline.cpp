@@ -329,8 +329,9 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
         lastFrame_ = gray.clone();
         hasFirstFrame_ = true;
 
-        // Insert first tile at origin
-        insertTile(frame, globalPosition_);
+        // Sharpen tile for crisp storage (correlator uses un-sharpened frame)
+        cv::Mat toInsert = cfg.enableScanSharpening ? sharpenForScan(frame) : frame;
+        insertTile(toInsert, globalPosition_);
         storeKeyframe(gray, globalPosition_);
         result.captured = true;
         return result;
@@ -410,8 +411,9 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
     globalPosition_.x += offset.x;
     globalPosition_.y += offset.y;
 
-    // 9. Insert tile
-    insertTile(frame, globalPosition_);
+    // 9. Sharpen and insert tile
+    cv::Mat toInsert = cfg.enableScanSharpening ? sharpenForScan(frame) : frame;
+    insertTile(toInsert, globalPosition_);
     result.captured = true;
 
     // 10. Update reference for next frame

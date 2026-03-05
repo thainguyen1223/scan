@@ -260,11 +260,9 @@ cv::Mat sharpenForScan(const cv::Mat& input) {
 }
 
 cv::Mat sharpenForExport(const cv::Mat& input) {
-    // Stronger sharpening for final SVS/TIFF export
-    // Compensates for JPEG compression softening
-    cv::Mat pass1 = unsharpMask(input, 1.2, 0.6, 2);   // fine detail
-    cv::Mat pass2 = unsharpMask(pass1, 3.0, 0.35, 5);  // medium structure
-    return pass2;
+    // Light sharpening for SVS export — tiles are already sharpened by sharpenForScan()
+    // during live scanning. This only compensates for JPEG compression softening.
+    return unsharpMask(input, 1.0, 0.25, 3);
 }
 
 // ==================== Quality Metrics ====================

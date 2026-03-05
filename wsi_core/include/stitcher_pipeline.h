@@ -66,6 +66,9 @@ struct PipelineConfig {
     // Capture thread timing
     int captureIntervalMs = 0;          // 0 = as fast as camera allows
 
+    // Scan sharpening (unsharp mask applied to tiles before insertion)
+    bool enableScanSharpening = true;   // Dramatically improves tile crispness
+
     // Post-processing adjustments (applied after preprocessing, before stitching)
     double brightness = 0.0;            // -100 to +100 (0 = no change)
     double contrast   = 0.0;            // -100 to +100 (0 = no change)

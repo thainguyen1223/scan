@@ -104,7 +104,7 @@ private:
     // Feather mask cache
     cv::Mat featherMask_;
     cv::Size lastMaskSize_;
-    int featherBorder_ = 200;   // ~8% of typical 2448px frame → hides 3-5px alignment errors
+    int featherBorder_ = 30;    // Tight feather: hides alignment errors without softening tile content
     cv::Mat getFeatherMask(cv::Size size);
 
     // Circular FOV mask (set once after first FOV detection)

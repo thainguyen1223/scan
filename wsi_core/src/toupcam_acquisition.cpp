@@ -255,18 +255,10 @@ bool ToupCamAcquisition::open(int deviceIndex) {
     Toupcam_put_Option(impl_->handle_, 0x16, 1);  // TOUPCAM_OPTION_MULTITHREAD
     std::cout << "ToupCam: Multi-threaded processing enabled" << std::endl;
 
-    // Adaptive demosaic strategy based on resolution:
-    //   <= 5MP (2592x1944): use BILINEAR (fastest) for higher FPS
-    //   > 5MP: use VNG (good quality + speed balance)
-    // 0=BILINEAR (fastest), 1=VNG, 2=PPG, 3=AHD (sharp), 4=EA (best, slowest)
-    int totalPixels = width * height;
-    if (totalPixels <= 5100000) {  // ~5MP or less
-        Toupcam_put_Option(impl_->handle_, 0x12, 0);  // BILINEAR for speed
-        std::cout << "ToupCam: Using BILINEAR demosaic (speed priority for " << width << "x" << height << ")" << std::endl;
-    } else {
-        Toupcam_put_Option(impl_->handle_, 0x12, 1);  // VNG for quality
-        std::cout << "ToupCam: Using VNG demosaic (quality+speed for " << width << "x" << height << ")" << std::endl;
-    }
+    // Demosaic: VNG for all cameras — sharpest practical choice for pathology.
+    // 0=BILINEAR (blurry), 1=VNG (sharp+fast), 2=PPG, 3=AHD (sharpest), 4=EA (best,slow)
+    Toupcam_put_Option(impl_->handle_, 0x12, 1);  // TOUPCAM_OPTION_DEMOSAIC = VNG
+    std::cout << "ToupCam: Using VNG demosaic (" << width << "x" << height << ")" << std::endl;
 
     // Use 8-bit mode for faster transfer (less data)
     Toupcam_put_Option(impl_->handle_, 0x06, 0);  // TOUPCAM_OPTION_BITDEPTH = 8-bit
