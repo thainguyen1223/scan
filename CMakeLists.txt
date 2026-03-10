@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(PathoCam VERSION 1.0.0 LANGUAGES CXX)
+project(ABTScanner VERSION 2.0.0 LANGUAGES CXX)
 # Disable Vulkan detection (not needed)
 set(Vulkan_FOUND OFF CACHE BOOL "Disable Vulkan" FORCE)
 set(Vulkan_INCLUDE_DIR "" CACHE PATH "Vulkan include dir" FORCE)
@@ -41,7 +41,7 @@ endif()
 
 # Print configuration summary
 message(STATUS "")
-message(STATUS "=== PathoCam Build Configuration ===")
+message(STATUS "=== ABT Scanner Build Configuration ===")
 message(STATUS "  GUI Application: ${BUILD_GUI}")
 message(STATUS "  IIIF Server:     ${BUILD_SERVER}")
 message(STATUS "  Tests:           ${BUILD_TESTS}")

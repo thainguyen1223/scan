@@ -255,8 +255,8 @@ bool ToupCamAcquisition::open(int deviceIndex) {
     Toupcam_put_Option(impl_->handle_, 0x16, 1);  // TOUPCAM_OPTION_MULTITHREAD
     std::cout << "ToupCam: Multi-threaded processing enabled" << std::endl;
 
-    // Demosaic: VNG for all cameras — sharpest practical choice for pathology.
-    // 0=BILINEAR (blurry), 1=VNG (sharp+fast), 2=PPG, 3=AHD (sharpest), 4=EA (best,slow)
+    // Demosaic: VNG for all cameras — best balance of sharpness vs speed for real-time.
+    // 0=BILINEAR (blurry), 1=VNG (sharp+fast), 2=PPG, 3=AHD (sharpest but slow), 4=EA (best but very slow)
     Toupcam_put_Option(impl_->handle_, 0x12, 1);  // TOUPCAM_OPTION_DEMOSAIC = VNG
     std::cout << "ToupCam: Using VNG demosaic (" << width << "x" << height << ")" << std::endl;
 
@@ -265,27 +265,16 @@ bool ToupCamAcquisition::open(int deviceIndex) {
     std::cout << "ToupCam: Using 8-bit mode for faster transfer" << std::endl;
 
     // Reduce backend buffer queue for lower latency (default is 3)
-    // TOUPCAM_OPTION_BACKEND_DEQUE_LENGTH = 0x41
     Toupcam_put_Option(impl_->handle_, 0x41, 2);  // Minimum buffer for low latency
     std::cout << "ToupCam: Backend buffer reduced for low latency" << std::endl;
 
-    // === Disable sharpness / noise-reduction in SDK (we do our own) ===
-    // TOUPCAM_OPTION_SHARPENING = 0x18 (0 = off)
-    Toupcam_put_Option(impl_->handle_, 0x18, 0);
-    // TOUPCAM_OPTION_DENOISE = 0x15 (0 = off)
-    Toupcam_put_Option(impl_->handle_, 0x15, 0);
-    std::cout << "ToupCam: SDK sharpening/denoise disabled (pipeline handles it)" << std::endl;
-
     // === Auto-exposure limits ===
-    // Allow exposure up to 50ms (20 FPS floor) for cameras with less light.
-    // This is more forgiving than 30ms for setups with dimmer illumination.
-    // Max gain 200 to limit noise (lower than before for cleaner images).
-    unsigned maxExpoTime = 50000;   // 50ms in microseconds → 20 FPS floor
-    unsigned short maxGain = 200;   // Lower gain = less noise = sharper image
+    unsigned maxExpoTime = 15000;   // 15ms — safe for 60fps (16.67ms frame budget)
+    unsigned short maxGain = 250;   // Balanced gain for brightness
     Toupcam_put_MaxAutoExpoTimeAGain(impl_->handle_, maxExpoTime, maxGain);
     std::cout << "ToupCam: Auto-exposure limit " << maxExpoTime/1000 << "ms, max gain " << maxGain << std::endl;
 
-    // Also ensure auto-exposure is enabled (it usually is by default)
+    // Ensure auto-exposure is enabled
     Toupcam_put_AutoExpoEnable(impl_->handle_, 1);
 
     // Get current speed
@@ -312,6 +301,36 @@ bool ToupCamAcquisition::open(int deviceIndex) {
     }
 
     impl_->capturing_ = true;
+
+    // ═══════════════════════════════════════════════════════════════
+    // POST-START SDK colour pipeline (must be called AFTER StartPullMode)
+    //
+    // Strategy (matching Microvisioneer mvSlide approach):
+    //   SCAN:   Maximum FPS — only AWB + built-in colour defaults.
+    //           NO SDK sharpening/denoise (they run on CPU in driver,
+    //           halving FPS from 60→33).
+    //   EXPORT: Full sharpening + denoise applied during SVS generation.
+    // ═══════════════════════════════════════════════════════════════
+
+    // 1. Auto White Balance — one-shot calibration for correct colours
+    // Wait 100ms for sensor to settle (first frames may be dark/overexposed)
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    if (SUCCEEDED(Toupcam_AwbOnce(impl_->handle_, nullptr, nullptr))) {
+        std::cout << "ToupCam: [OK] Auto white balance triggered" << std::endl;
+    }
+
+    // 2. Ensure builtin colour pipeline is ON (lightweight, default values)
+    Toupcam_put_Option(impl_->handle_, 0x0d, 1);  // Color matrix
+    Toupcam_put_Option(impl_->handle_, 0x0e, 1);  // WB gain
+    Toupcam_put_Option(impl_->handle_, 0x09, 1);  // Linear tone mapping
+    Toupcam_put_Option(impl_->handle_, 0x0a, 2);  // Logarithmic curve (default)
+
+    // SDK sharpening (0x1e) and denoise (0x35) intentionally NOT set —
+    // they run on CPU inside the driver and cut frame rate in half.
+    // Sharpening is applied at export time instead (sharpenForExport).
+
+    std::cout << "ToupCam: Colour pipeline configured (sharpening deferred to export)" << std::endl;
+
     return true;
 }
 
@@ -382,6 +401,11 @@ bool ToupCamAcquisition::setResolution(unsigned int resolutionIndex) {
 
     // Restart
     hr = Toupcam_StartPullModeWithCallback(impl_->handle_, &Impl::eventCallback, impl_.get());
+    if (SUCCEEDED(hr)) {
+        // Re-trigger AWB at new resolution for correct colours
+        Toupcam_AwbOnce(impl_->handle_, nullptr, nullptr);
+        std::cout << "ToupCam: AWB re-triggered after resolution change" << std::endl;
+    }
     return SUCCEEDED(hr);
 }
 

@@ -17,10 +17,23 @@ void StageControl::setupUI() {
 
     // Direction buttons
     auto* dirGrid = new QGridLayout();
-    upBtn_ = new QPushButton("Up");
-    downBtn_ = new QPushButton("Down");
-    leftBtn_ = new QPushButton("Left");
-    rightBtn_ = new QPushButton("Right");
+    dirGrid->setSpacing(4);
+
+    upBtn_ = new QPushButton(QString::fromUtf8("\u25B2"));
+    downBtn_ = new QPushButton(QString::fromUtf8("\u25BC"));
+    leftBtn_ = new QPushButton(QString::fromUtf8("\u25C0"));
+    rightBtn_ = new QPushButton(QString::fromUtf8("\u25B6"));
+
+    QString dirBtnStyle = "QPushButton { font-size: 14px; min-width: 40px; min-height: 40px; }";
+    upBtn_->setStyleSheet(dirBtnStyle);
+    downBtn_->setStyleSheet(dirBtnStyle);
+    leftBtn_->setStyleSheet(dirBtnStyle);
+    rightBtn_->setStyleSheet(dirBtnStyle);
+
+    upBtn_->setToolTip("Move stage up");
+    downBtn_->setToolTip("Move stage down");
+    leftBtn_->setToolTip("Move stage left");
+    rightBtn_->setToolTip("Move stage right");
 
     dirGrid->addWidget(upBtn_, 0, 1);
     dirGrid->addWidget(leftBtn_, 1, 0);
@@ -59,6 +72,7 @@ void StageControl::setupUI() {
     gotoLayout->addLayout(yRow);
 
     auto* gotoBtn = new QPushButton("Go");
+    gotoBtn->setProperty("cssClass", "primary");
     gotoLayout->addWidget(gotoBtn);
 
     layout->addWidget(gotoGroup);

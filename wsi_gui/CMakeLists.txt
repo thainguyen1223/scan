@@ -77,11 +77,17 @@ set(RESOURCES
     resources/resources.qrc
 )
 
+# Windows application icon
+if(WIN32)
+    set(WIN_RC ${CMAKE_CURRENT_SOURCE_DIR}/resources/app.rc)
+endif()
+
 # Create executable
 add_executable(wsi_gui
     ${SOURCES}
     ${HEADERS}
     ${RESOURCES}
+    ${WIN_RC}
 )
 
 target_include_directories(wsi_gui PRIVATE
@@ -118,5 +124,6 @@ option(WSI_GUI_CONSOLE "Show console window for debugging" OFF)
 if(WIN32 AND NOT WSI_GUI_CONSOLE)
     set_target_properties(wsi_gui PROPERTIES
         WIN32_EXECUTABLE TRUE
+        OUTPUT_NAME "ABTScanner"
     )
 endif()

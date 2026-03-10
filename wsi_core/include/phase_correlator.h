@@ -30,11 +30,24 @@ public:
     // Estimate against pre-computed reference (faster, only 1 DFT)
     RegistrationResult estimateFromReference(const cv::Mat& current);
 
+    // Coarse-to-fine: estimate at coarse resolution, then refine at higher resolution
+    // using a crop around the estimated overlap region. Returns result in original pixel coords.
+    RegistrationResult estimateCoarseToFine(const cv::Mat& reference, const cv::Mat& current,
+                                             int refinePatchSize = 1024);
+
     // Check if a reference has been set
     bool hasReference() const { return !referenceDFT_.empty(); }
 
     // Get the processing scale factor (for scaling results back to original coords)
     double getProcessingScale() const { return referenceScale_; }
+
+    // Store the original (unprocessed) reference for coarse-to-fine refinement
+    void setReferenceWithOriginal(const cv::Mat& reference);
+    bool hasOriginalReference() const { return !originalReference_.empty(); }
+
+    // Coarse-to-fine against stored original reference
+    RegistrationResult estimateCoarseToFineFromReference(const cv::Mat& current,
+                                                          int refinePatchSize = 1024);
 
 private:
     // Prepare frame: convert to gray, resize, apply Hanning window
@@ -43,14 +56,20 @@ private:
     // Compute cross-power spectrum and find peak
     RegistrationResult findTranslation(const cv::Mat& dft1, const cv::Mat& dft2);
 
-    // Sub-pixel refinement using parabolic interpolation
+    // Sub-pixel refinement using Gaussian peak fitting (more accurate than parabolic)
     cv::Point2d refineSubPixel(const cv::Mat& correlation, const cv::Point& peakLoc);
 
     // Calculate confidence (peak-to-sidelobe ratio)
     double calculateConfidence(const cv::Mat& correlation, const cv::Point& peakLoc);
 
+    // Refine a coarse translation using high-resolution crops
+    RegistrationResult refineTranslation(const cv::Mat& refGray, const cv::Mat& curGray,
+                                          const cv::Point2d& coarseTranslation,
+                                          int patchSize);
+
     cv::Mat hanningWindow_;
     cv::Mat referenceDFT_;
+    cv::Mat originalReference_;     // Full-resolution grayscale reference for refinement
     cv::Mat confidenceMask_;    // Cached mask for confidence calculation (reused each frame)
     cv::Point cachedPeakLoc_{-1, -1};  // Track last peak location to invalidate mask
     cv::Ptr<cv::CLAHE> clahe_;          // Cached CLAHE for local contrast enhancement

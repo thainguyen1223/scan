@@ -26,12 +26,12 @@ struct PipelineConfig {
     double blurThreshold = 25.0;        // Laplacian variance (lower = more forgiving)
 
     // Movement thresholds (in full-res pixels)
-    double minMovement = 15.0;          // Denser overlap like ToupView Pro-Scan
+    double minMovement = 40.0;          // Wider spacing = less frequent tile inserts = faster
     double maxMovement = 800.0;
 
     // Phase correlator — center-crop approach, full-res pixels
-    int phaseProcessingWidth = 512;
-    int phaseProcessingHeight = 512;
+    int phaseProcessingWidth = 256;
+    int phaseProcessingHeight = 256;
     double phaseConfidenceThreshold = 0.12;  // Lower threshold for circular FOV
 
     // Keyframe / relocalization
@@ -193,6 +193,7 @@ private:
     double computeBlurScore(const cv::Mat& gray);
     bool tryPhaseCorrelation(const cv::Mat& current, cv::Point2d& offset, double& confidence);
     bool tryORBFallback(const cv::Mat& current, cv::Point2d& offset, int& matchCount);
+    bool tryHybridRegistration(const cv::Mat& frame, cv::Point2d& offset, double& confidence);
     void insertTile(const cv::Mat& frame, const cv::Point2d& position);
 
     // Keyframes
@@ -248,9 +249,11 @@ private:
     bool trackingLost_ = false;
     int consecutiveFailures_ = 0;
 
-    // Exposure compensation
+    // Exposure compensation (per-channel)
     double referenceBrightness_ = -1.0;
-    double exposureGain_ = 1.0;
+    double exposureGain_ = 1.0;               // legacy (kept for compat)
+    cv::Scalar referenceMeanBGR_{0, 0, 0, 0}; // per-channel reference
+    double exposureGainBGR_[3] = {1.0, 1.0, 1.0};
 
     // Loop closure
     struct PoseConstraint {

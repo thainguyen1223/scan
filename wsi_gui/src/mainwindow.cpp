@@ -39,8 +39,9 @@ MainWindow::MainWindow(QWidget* parent)
     , canvas_(std::make_unique<wsi::StitchingCanvas>())
     , pyramid_(std::make_unique<wsi::TilePyramid>())
 {
-    setWindowTitle("PathoCam - Manual WSI Scanner");
+    setWindowTitle("ABT Scanner");
     setMinimumSize(1200, 800);
+    resize(1400, 900);
 
     createActions();
     createMenus();
@@ -178,7 +179,7 @@ void MainWindow::createMenus() {
 
     // Help menu
     QMenu* helpMenu = menuBar()->addMenu("&Help");
-    helpMenu->addAction("&About PathoCam", this, &MainWindow::onAbout);
+    helpMenu->addAction("&About ABT Scanner", this, &MainWindow::onAbout);
     helpMenu->addAction("About &Qt", qApp, &QApplication::aboutQt);
 }
 
@@ -186,15 +187,26 @@ void MainWindow::createToolBars() {
     QToolBar* mainToolBar = addToolBar("Main");
     mainToolBar->setObjectName("MainToolBar");
     mainToolBar->setMovable(false);
+    mainToolBar->setIconSize(QSize(16, 16));
 
-    mainToolBar->addAction("New", this, &MainWindow::onNewProject);
-    mainToolBar->addAction("Open", this, &MainWindow::onOpenProject);
-    mainToolBar->addAction("Save", this, &MainWindow::onSaveProject);
+    auto* newAct = mainToolBar->addAction("New", this, &MainWindow::onNewProject);
+    newAct->setToolTip("Create new project (Ctrl+N)");
+    auto* openAct = mainToolBar->addAction("Open", this, &MainWindow::onOpenProject);
+    openAct->setToolTip("Open existing project (Ctrl+O)");
+    auto* saveAct = mainToolBar->addAction("Save", this, &MainWindow::onSaveProject);
+    saveAct->setToolTip("Save current project (Ctrl+S)");
+
     mainToolBar->addSeparator();
-    mainToolBar->addAction("Import", this, &MainWindow::onImportLandingMed);
-    mainToolBar->addAction("Export", this, &MainWindow::onExport);
+
+    auto* importAct = mainToolBar->addAction("Import", this, &MainWindow::onImportLandingMed);
+    importAct->setToolTip("Import LandingMed data (Ctrl+I)");
+    auto* exportAct = mainToolBar->addAction("Export", this, &MainWindow::onExport);
+    exportAct->setToolTip("Export slide image (Ctrl+E)");
+
     mainToolBar->addSeparator();
-    mainToolBar->addAction("Auto Scan (F5)", this, &MainWindow::onStartScan);
+
+    auto* scanAct = mainToolBar->addAction("Scan (F5)", this, &MainWindow::onStartScan);
+    scanAct->setToolTip("Start auto-scan (F5)");
 }
 
 void MainWindow::createDockWidgets() {
@@ -243,6 +255,11 @@ void MainWindow::createDockWidgets() {
     // Tab docks on the left
     tabifyDockWidget(cameraDock_, stageDock_);
     cameraDock_->raise();
+
+    // Set dock widget minimum widths for better proportions
+    cameraDock_->setMinimumWidth(300);
+    stageDock_->setMinimumWidth(300);
+    acquisitionDock_->setMinimumWidth(280);
 }
 
 void MainWindow::createStatusBar() {
@@ -251,18 +268,19 @@ void MainWindow::createStatusBar() {
 
     progressBar_ = new QProgressBar();
     progressBar_->setMaximumWidth(200);
+    progressBar_->setMaximumHeight(14);
     progressBar_->setVisible(false);
     statusBar()->addPermanentWidget(progressBar_);
 
     fpsLabel_ = new QLabel("FPS: --");
     statusBar()->addPermanentWidget(fpsLabel_);
 
-    memoryLabel_ = new QLabel("Memory: --");
+    memoryLabel_ = new QLabel("Tiles: --");
     statusBar()->addPermanentWidget(memoryLabel_);
 }
 
 void MainWindow::loadSettings() {
-    QSettings settings("PathoCam", "WSI Scanner");
+    QSettings settings("ABT Scanner", "WSI Scanner");
 
     restoreGeometry(settings.value("geometry").toByteArray());
     restoreState(settings.value("windowState").toByteArray());
@@ -279,7 +297,7 @@ void MainWindow::loadSettings() {
 }
 
 void MainWindow::saveSettings() {
-    QSettings settings("PathoCam", "WSI Scanner");
+    QSettings settings("ABT Scanner", "WSI Scanner");
 
     settings.setValue("geometry", saveGeometry());
     settings.setValue("windowState", saveState());
@@ -302,7 +320,7 @@ void MainWindow::onNewProject() {
 
 void MainWindow::onOpenProject() {
     QString path = QFileDialog::getOpenFileName(this, "Open Project",
-        QString(), "PathoCam Projects (*.pcam *.pcam2);;All Files (*)");
+        QString(), "ABT Scanner Projects (*.pcam *.pcam2);;All Files (*)");
 
     if (path.isEmpty()) return;
 
@@ -354,8 +372,8 @@ void MainWindow::onSaveProject() {
 
     if (currentProjectPath_.isEmpty()) {
         QString filter = hasPyramidData
-            ? "PathoCam v2 Projects (*.pcam2)"
-            : "PathoCam Projects (*.pcam)";
+            ? "ABT Scanner v2 Projects (*.pcam2)"
+            : "ABT Scanner Projects (*.pcam)";
         QString path = QFileDialog::getSaveFileName(this, "Save Project", QString(), filter);
         if (path.isEmpty()) return;
         currentProjectPath_ = path;
@@ -475,12 +493,15 @@ void MainWindow::onCalibration() {
 }
 
 void MainWindow::onAbout() {
-    QMessageBox::about(this, "About PathoCam",
-        "<h2>PathoCam WSI Scanner</h2>"
-        "<p>Version 2.0.0</p>"
-        "<p>A manual whole slide imaging system for digital pathology.</p>"
-        "<p>Built with Qt6, OpenCV, and OpenGL.</p>"
-        "<p>New: Tile-pyramid architecture, phase correlation, GPU rendering.</p>");
+    QMessageBox::about(this, "About ABT Scanner",
+        "<div style='text-align:center;'>"
+        "<h2 style='color: #b0b8c0;'>ABT Scanner</h2>"
+        "<p style='font-size:13px; color:#a0a0a0;'>Whole Slide Imaging</p>"
+        "<p style='font-size:11px;'>Version 2.0.0</p>"
+        "<hr style='border: 1px solid #3a3c44;'>"
+        "<p>A manual whole slide imaging system<br>for digital pathology.</p>"
+        "<p style='font-size:10px; color:#808080;'>Built with Qt 6 &bull; OpenCV &bull; OpenGL</p>"
+        "</div>");
 }
 
 void MainWindow::onCameraConnected() {
@@ -625,7 +646,7 @@ void MainWindow::onAcquisitionError(const QString& error) {
 
 void MainWindow::updateStatusBar() {
     // Update memory usage
-    memoryLabel_->setText(QString("Tiles: %1").arg(pyramid_->tileCount()));
+    memoryLabel_->setText(QString::fromUtf8("\u2B1A Tiles: %1").arg(pyramid_->tileCount()));
 }
 
 void MainWindow::onStageSettings() {
@@ -638,7 +659,7 @@ void MainWindow::onStageSettings() {
         stageConfigured_ = true;
 
         // Save to settings
-        QSettings settings("PathoCam", "WSI Scanner");
+        QSettings settings("ABT Scanner", "WSI Scanner");
         settings.setValue("stage/port", QString::fromStdString(stageConfig_.serialPort));
         settings.setValue("stage/baudRate", stageConfig_.baudRate);
         settings.setValue("stage/stepsPerMmX", stageConfig_.axisX.stepsPerMm);

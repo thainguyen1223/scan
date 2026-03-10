@@ -1,4 +1,4 @@
-# Hướng Dẫn Xây Dựng và Chạy Dự Án PathoCam
+# Hướng Dẫn Xây Dựng và Chạy Dự Án ABT Scanner
 
 > 📚 **Xem chi tiết về thư viện và dependencies**: Tham khảo file [DEPENDENCIES.md](DEPENDENCIES.md) để biết danh sách đầy đủ các thư viện cần thiết và hướng dẫn cài đặt chi tiết.
 

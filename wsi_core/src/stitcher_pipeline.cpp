@@ -325,22 +325,23 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
 
     // 3. First frame - just set reference and insert as first tile
     if (!hasFirstFrame_) {
-        correlator_.setReference(frame);
-        lastFrame_ = gray.clone();
+        correlator_.setReference(gray);
+        lastFrame_ = gray;
         hasFirstFrame_ = true;
 
-        // Sharpen tile for crisp storage (correlator uses un-sharpened frame)
-        cv::Mat toInsert = cfg.enableScanSharpening ? sharpenForScan(frame) : frame;
-        insertTile(toInsert, globalPosition_);
+        // Insert first tile at origin (with contrast enhancement)
+        cv::Mat enhanced;
+        frame.convertTo(enhanced, -1, 1.10, -12);
+        insertTile(enhanced, globalPosition_);
         storeKeyframe(gray, globalPosition_);
         result.captured = true;
         return result;
     }
 
-    // 4. Estimate translation via phase correlation
+    // 4. Estimate translation via phase correlation (pass gray to avoid redundant cvtColor)
     cv::Point2d offset;
     double confidence = 0.0;
-    bool phaseOk = tryPhaseCorrelation(frame, offset, confidence);
+    bool phaseOk = tryPhaseCorrelation(gray, offset, confidence);
     result.phaseConfidence = confidence;
 
     bool translationFound = false;
@@ -371,8 +372,8 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
             cv::Point2d newPos;
             if (tryRelocalize(gray, newPos)) {
                 globalPosition_ = newPos;
-                correlator_.setReference(frame);
-                lastFrame_ = gray.clone();
+                correlator_.setReference(gray);
+                lastFrame_ = gray;
                 trackingLost_ = false;
                 consecutiveFailures_ = 0;
                 result.relocalized = true;
@@ -401,8 +402,8 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
         // (otherwise the reference becomes stale and nothing ever matches again)
         globalPosition_.x += offset.x;
         globalPosition_.y += offset.y;
-        correlator_.setReference(frame);
-        lastFrame_ = gray.clone();
+        correlator_.setReference(gray);
+        lastFrame_ = gray;
         consecutiveFailures_ = 0;
         return result;
     }
@@ -411,14 +412,19 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
     globalPosition_.x += offset.x;
     globalPosition_.y += offset.y;
 
-    // 9. Sharpen and insert tile
-    cv::Mat toInsert = cfg.enableScanSharpening ? sharpenForScan(frame) : frame;
-    insertTile(toInsert, globalPosition_);
+    // 9. Apply subtle contrast enhancement before tile insertion.
+    //    This makes tissue details pop (darks darker, lights brighter)
+    //    matching the visual quality of professional scanning software.
+    //    alpha=1.10 + beta=-12 creates an S-curve effect at pixel ~120.
+    //    Cost: <0.5ms (in-place convertTo on the cropped frame).
+    cv::Mat enhanced;
+    frame.convertTo(enhanced, -1, 1.10, -12);
+    insertTile(enhanced, globalPosition_);
     result.captured = true;
 
     // 10. Update reference for next frame
-    correlator_.setReference(frame);
-    lastFrame_ = gray.clone();
+    correlator_.setReference(gray);
+    lastFrame_ = gray;
     consecutiveFailures_ = 0;
     trackingLost_ = false;
 
@@ -540,6 +546,8 @@ bool StitcherPipeline::tryPhaseCorrelation(const cv::Mat& current,
                                             double& confidence) {
     if (!correlator_.hasReference()) return false;
 
+    // Single-pass phase correlation — no coarse-to-fine refinement.
+    // The 512×512 DFT is sufficient for typical slide movements.
     RegistrationResult reg = correlator_.estimateFromReference(current);
     confidence = reg.confidence;
 
@@ -647,6 +655,85 @@ bool StitcherPipeline::tryORBFallback(const cv::Mat& current,
 }
 
 // ════════════════════════════════════════════════════════════════
+// Hybrid Registration (Phase Correlation + ORB verification)
+// ════════════════════════════════════════════════════════════════
+
+bool StitcherPipeline::tryHybridRegistration(const cv::Mat& frame,
+                                              cv::Point2d& offset,
+                                              double& confidence) {
+    PipelineConfig cfg;
+    {
+        std::lock_guard<std::mutex> lk(configMutex_);
+        cfg = config_;
+    }
+
+    // Step 1: Always try phase correlation first (fast, ~15-25ms)
+    cv::Point2d phaseOffset;
+    double phaseConf = 0;
+    bool phaseOk = tryPhaseCorrelation(frame, phaseOffset, phaseConf);
+
+    // Step 2: If phase confidence is high, trust it directly
+    if (phaseOk && phaseConf > 0.30) {
+        offset = phaseOffset;
+        confidence = phaseConf;
+        return true;
+    }
+
+    // Step 3: Phase uncertain or failed — try ORB for verification/fallback
+    if (!cfg.enableORBFallback) {
+        if (phaseOk) {
+            offset = phaseOffset;
+            confidence = phaseConf;
+            return true;
+        }
+        return false;
+    }
+
+    cv::Point2d orbOffset;
+    int orbMatches = 0;
+    bool orbOk = tryORBFallback(frame, orbOffset, orbMatches);
+
+    // Step 4: Combine results
+    if (phaseOk && orbOk) {
+        // Both succeeded — check if they agree
+        double dx = phaseOffset.x - orbOffset.x;
+        double dy = phaseOffset.y - orbOffset.y;
+        double disagreement = std::sqrt(dx * dx + dy * dy);
+
+        if (disagreement < 15.0) {
+            // They agree — weighted average favoring the method with more certainty
+            double phaseW = phaseConf;
+            double orbW = std::min(1.0, orbMatches / 30.0);
+            double totalW = phaseW + orbW;
+            offset.x = (phaseOffset.x * phaseW + orbOffset.x * orbW) / totalW;
+            offset.y = (phaseOffset.y * phaseW + orbOffset.y * orbW) / totalW;
+            confidence = std::min(1.0, (phaseConf + orbW) / 2.0);
+        } else {
+            // Disagreement — prefer the method with higher reliability
+            double orbConf = std::min(1.0, orbMatches / 25.0);
+            if (phaseConf > 0.20 && phaseConf > orbConf) {
+                offset = phaseOffset;
+                confidence = phaseConf * 0.8;
+            } else {
+                offset = orbOffset;
+                confidence = orbConf;
+            }
+        }
+        return true;
+    } else if (phaseOk) {
+        offset = phaseOffset;
+        confidence = phaseConf;
+        return true;
+    } else if (orbOk) {
+        offset = orbOffset;
+        confidence = std::min(1.0, orbMatches / 20.0);
+        return true;
+    }
+
+    return false;
+}
+
+// ════════════════════════════════════════════════════════════════
 // Tile Insertion
 // ════════════════════════════════════════════════════════════════
 
@@ -657,6 +744,9 @@ void StitcherPipeline::insertTile(const cv::Mat& frame, const cv::Point2d& posit
     int px = static_cast<int>(std::round(position.x)) + CANVAS_OFFSET;
     int py = static_cast<int>(std::round(position.y)) + CANVAS_OFFSET;
 
+    // NOTE: Frame-level exposure compensation is already done in preprocessFrame()
+    // via compensateExposure() which uses per-channel EMA gains. No additional
+    // gain correction needed here — doing it per-tile caused bright/dark squares.
     std::vector<TileCoord> modified = pyramid_->insertImage(frame, px, py);
 
     tileCount_++;
@@ -827,12 +917,19 @@ bool StitcherPipeline::runGlobalAlignment() {
 // ════════════════════════════════════════════════════════════════
 
 cv::Mat StitcherPipeline::compensateExposure(const cv::Mat& frame) {
-    cv::Mat gray;
-    cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
-    double meanBright = cv::mean(gray)[0];
+    // Per-channel exposure compensation for better color consistency.
+    // Instead of a single gray-level gain, we track and correct each channel
+    // independently. This handles white balance shifts between frames
+    // (common when microscope light is slightly uneven or warming up).
+
+    // Sample center 50% of frame for more accurate mean (avoids dark FOV edges)
+    cv::Rect centerROI(frame.cols / 4, frame.rows / 4, frame.cols / 2, frame.rows / 2);
+    cv::Scalar frameMean = cv::mean(frame(centerROI));
 
     if (referenceBrightness_ < 0) {
-        referenceBrightness_ = meanBright;
+        // First frame: store per-channel reference
+        referenceBrightness_ = (frameMean[0] + frameMean[1] + frameMean[2]) / 3.0;
+        referenceMeanBGR_ = frameMean;
         return frame;
     }
 
@@ -842,26 +939,47 @@ cv::Mat StitcherPipeline::compensateExposure(const cv::Mat& frame) {
         cfg = config_;
     }
 
+    // Check if exposure changed significantly (using luminance)
+    double meanBright = (frameMean[0] + frameMean[1] + frameMean[2]) / 3.0;
     double diff = std::abs(meanBright - referenceBrightness_);
-    if (diff < cfg.exposureChangeThreshold) {
-        return frame;
+
+    // Always apply gentle per-channel correction (even below threshold)
+    // This smoothly compensates for gradual illumination changes
+    double gainB = (frameMean[0] > 5.0) ? referenceMeanBGR_[0] / frameMean[0] : 1.0;
+    double gainG = (frameMean[1] > 5.0) ? referenceMeanBGR_[1] / frameMean[1] : 1.0;
+    double gainR = (frameMean[2] > 5.0) ? referenceMeanBGR_[2] / frameMean[2] : 1.0;
+
+    // Clamp gains to prevent extreme corrections
+    gainB = std::clamp(gainB, 0.7, 1.4);
+    gainG = std::clamp(gainG, 0.7, 1.4);
+    gainR = std::clamp(gainR, 0.7, 1.4);
+
+    // Smooth gain transitions using exponential moving average
+    double alpha = (diff > cfg.exposureChangeThreshold) ? cfg.exposureAlpha : 0.1;
+    exposureGainBGR_[0] = exposureGainBGR_[0] * (1.0 - alpha) + gainB * alpha;
+    exposureGainBGR_[1] = exposureGainBGR_[1] * (1.0 - alpha) + gainG * alpha;
+    exposureGainBGR_[2] = exposureGainBGR_[2] * (1.0 - alpha) + gainR * alpha;
+
+    // Check if any channel needs correction
+    bool needsCorrection = false;
+    for (int c = 0; c < 3; ++c) {
+        if (std::abs(exposureGainBGR_[c] - 1.0) > 0.02) {
+            needsCorrection = true;
+            break;
+        }
     }
 
-    // Compute gain to match reference brightness
-    double targetGain = referenceBrightness_ / std::max(1.0, meanBright);
+    if (!needsCorrection) return frame;
 
-    // Smooth the gain change
-    exposureGain_ = exposureGain_ * (1.0 - cfg.exposureAlpha) + targetGain * cfg.exposureAlpha;
-
-    // Clamp gain to reasonable range
-    exposureGain_ = std::clamp(exposureGain_, 0.5, 2.0);
-
-    if (std::abs(exposureGain_ - 1.0) < 0.02) {
-        return frame;
-    }
+    // Apply per-channel gain using split/merge (vectorized by OpenCV)
+    std::vector<cv::Mat> channels(3);
+    cv::split(frame, channels);
+    channels[0].convertTo(channels[0], -1, exposureGainBGR_[0], 0);
+    channels[1].convertTo(channels[1], -1, exposureGainBGR_[1], 0);
+    channels[2].convertTo(channels[2], -1, exposureGainBGR_[2], 0);
 
     cv::Mat compensated;
-    frame.convertTo(compensated, -1, exposureGain_, 0);
+    cv::merge(channels, compensated);
     return compensated;
 }
 

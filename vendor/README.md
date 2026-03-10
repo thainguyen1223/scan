@@ -1,6 +1,6 @@
 # Vendor - Runtime DLLs Bundle
 
-Thư mục này chứa tất cả các runtime DLLs cần thiết để chạy PathoCam. Người dùng mới không cần cài đặt Qt, OpenCV hay vcpkg.
+Thư mục này chứa tất cả các runtime DLLs cần thiết để chạy ABT Scanner. Người dùng mới không cần cài đặt Qt, OpenCV hay vcpkg.
 
 ## 📁 Cấu trúc thư mục
 

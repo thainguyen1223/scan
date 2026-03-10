@@ -2,5 +2,6 @@
 <RCC version="1.0">
     <qresource prefix="/">
         <file>placeholder_icon.png</file>
+        <file>icons/abtscanner.png</file>
     </qresource>
 </RCC>

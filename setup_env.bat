@@ -1,6 +1,6 @@
 @echo off
 echo ========================================
-echo PathoCam Environment Setup
+echo ABT Scanner Environment Setup
 echo ========================================
 echo.
 

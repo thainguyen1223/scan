@@ -283,11 +283,14 @@ void AcquisitionPanel::setupUI() {
 
     auto* btnRow = new QHBoxLayout();
     startBtn_ = new QPushButton("Start Scanning");
-    startBtn_->setStyleSheet("QPushButton { background-color: #2a7d2a; }");
+    startBtn_->setProperty("cssClass", "success");
+    startBtn_->setMinimumHeight(32);
     stopBtn_ = new QPushButton("Stop");
-    stopBtn_->setStyleSheet("QPushButton { background-color: #7d2a2a; }");
+    stopBtn_->setProperty("cssClass", "danger");
+    stopBtn_->setMinimumHeight(32);
     stopBtn_->setEnabled(false);
     resetBtn_ = new QPushButton("Reset");
+    resetBtn_->setMinimumHeight(32);
     btnRow->addWidget(startBtn_);
     btnRow->addWidget(stopBtn_);
     btnRow->addWidget(resetBtn_);
@@ -301,6 +304,7 @@ void AcquisitionPanel::setupUI() {
 
     statusLabel_ = new QLabel("Ready - Click Start to begin scanning");
     statusLabel_->setStyleSheet("QLabel { font-weight: bold; }");
+    statusLabel_->setWordWrap(true);
     statusLayout->addRow("Status:", statusLabel_);
 
     blurLabel_ = new QLabel("--");
@@ -316,7 +320,7 @@ void AcquisitionPanel::setupUI() {
     statusLayout->addRow("Position:", positionLabel_);
 
     tilesLabel_ = new QLabel("0");
-    tilesLabel_->setStyleSheet("QLabel { font-size: 18px; font-weight: bold; color: #4CAF50; }");
+    tilesLabel_->setProperty("cssClass", "value-large");
     statusLayout->addRow("Tiles Captured:", tilesLabel_);
 
     layout->addWidget(statusGroup);
@@ -369,7 +373,7 @@ void AcquisitionPanel::startScanning() {
     maxMovement_->setEnabled(false);
     minMatches_->setEnabled(false);
 
-    updateStatusDisplay("Scanning... Move the stage slowly", "#4CAF50");
+    updateStatusDisplay("Scanning... Move the stage slowly", "#80a880");
 
     // NOTE: The new StitcherPipeline (owned by MainWindow) handles all frame
     // capture and stitching. We do NOT create a StitchWorker thread here.
@@ -409,7 +413,7 @@ void AcquisitionPanel::stopScanning() {
     maxMovement_->setEnabled(true);
     minMatches_->setEnabled(true);
 
-    updateStatusDisplay("Stopped", "white");
+    updateStatusDisplay("Stopped", "#b0b0b0");
 
     // MainWindow::onAcquisitionCompleted() will stop the pipeline
     emit completed();
@@ -425,7 +429,7 @@ void AcquisitionPanel::resetCanvas() {
     blurLabel_->setText("--");
     movementLabel_->setText("--");
     matchesLabel_->setText("--");
-    updateStatusDisplay("Reset - Ready to scan", "white");
+    updateStatusDisplay("Reset - Ready to scan", "#b0b0b0");
 }
 
 void AcquisitionPanel::onStitchResult(bool captured, bool tooBlurry, bool notEnoughMove,
@@ -435,33 +439,33 @@ void AcquisitionPanel::onStitchResult(bool captured, bool tooBlurry, bool notEno
     // Update blur score display
     QString blurText = QString::number(blurScore, 'f', 1);
     if (tooBlurry) {
-        blurLabel_->setStyleSheet("QLabel { color: #f44336; }");  // Red
+        blurLabel_->setStyleSheet("QLabel { color: #c07070; }");
         blurText += " (too blurry)";
     } else {
-        blurLabel_->setStyleSheet("QLabel { color: #4CAF50; }");  // Green
+        blurLabel_->setStyleSheet("QLabel { color: #80a880; }");
     }
     blurLabel_->setText(blurText);
 
     // Update movement display
     QString moveText = QString::number(movement, 'f', 1) + " px";
     if (notEnoughMove) {
-        movementLabel_->setStyleSheet("QLabel { color: #ff9800; }");  // Orange
+        movementLabel_->setStyleSheet("QLabel { color: #b0a060; }");
         moveText += " (hold still)";
     } else if (tooMuchMove) {
-        movementLabel_->setStyleSheet("QLabel { color: #f44336; }");  // Red
+        movementLabel_->setStyleSheet("QLabel { color: #c07070; }");
         moveText += " (too fast!)";
     } else {
-        movementLabel_->setStyleSheet("QLabel { color: #4CAF50; }");  // Green
+        movementLabel_->setStyleSheet("QLabel { color: #80a880; }");
     }
     movementLabel_->setText(moveText);
 
     // Update matches display
     QString matchText = QString::number(matchCount);
     if (matchFailed) {
-        matchesLabel_->setStyleSheet("QLabel { color: #f44336; }");
+        matchesLabel_->setStyleSheet("QLabel { color: #c07070; }");
         matchText += " (need more)";
     } else {
-        matchesLabel_->setStyleSheet("QLabel { color: #4CAF50; }");
+        matchesLabel_->setStyleSheet("QLabel { color: #80a880; }");
     }
     matchesLabel_->setText(matchText);
 
@@ -471,15 +475,15 @@ void AcquisitionPanel::onStitchResult(bool captured, bool tooBlurry, bool notEno
 
     // Update status
     if (captured) {
-        updateStatusDisplay(QString("Captured tile #%1").arg(tileCount), "#4CAF50");
+        updateStatusDisplay(QString("Captured tile #%1").arg(tileCount), "#80a880");
     } else if (tooBlurry) {
-        updateStatusDisplay("Image too blurry - hold steady", "#f44336");
+        updateStatusDisplay("Image too blurry - hold steady", "#c07070");
     } else if (notEnoughMove) {
-        updateStatusDisplay("Keep moving to capture new area", "#ff9800");
+        updateStatusDisplay("Keep moving to capture new area", "#b0a060");
     } else if (tooMuchMove) {
-        updateStatusDisplay("Moving too fast - slow down!", "#f44336");
+        updateStatusDisplay("Moving too fast - slow down!", "#c07070");
     } else if (matchFailed) {
-        updateStatusDisplay("Cannot match features - adjust view", "#f44336");
+        updateStatusDisplay("Cannot match features - adjust view", "#c07070");
     }
 }
 
@@ -523,14 +527,14 @@ void AcquisitionPanel::updatePipelineStatus(const wsi::PipelineStatus& status) {
     // Update UI from pipeline status (replaces StitchWorker's resultReady signal)
     blurLabel_->setText(QString::number(status.blurScore, 'f', 1));
     blurLabel_->setStyleSheet(status.blurScore > blurThreshold_->value()
-        ? "QLabel { color: #4CAF50; }" : "QLabel { color: #f44336; }");
+        ? "QLabel { color: #80a880; }" : "QLabel { color: #c07070; }");
 
     movementLabel_->setText(QString::number(status.movement, 'f', 1) + " px");
-    movementLabel_->setStyleSheet("QLabel { color: #4CAF50; }");
+    movementLabel_->setStyleSheet("QLabel { color: #80a880; }");
 
     matchesLabel_->setText(QString("conf: %1").arg(status.phaseConfidence, 0, 'f', 2));
     matchesLabel_->setStyleSheet(status.phaseConfidence > 0.15
-        ? "QLabel { color: #4CAF50; }" : "QLabel { color: #f44336; }");
+        ? "QLabel { color: #80a880; }" : "QLabel { color: #c07070; }");
 
     positionLabel_->setText(QString("(%1, %2)")
         .arg(status.position.x, 0, 'f', 0)
@@ -538,83 +542,26 @@ void AcquisitionPanel::updatePipelineStatus(const wsi::PipelineStatus& status) {
     tilesLabel_->setText(QString::number(status.tileCount));
 
     if (!status.tracking) {
-        updateStatusDisplay("Tracking lost - move slowly", "#f44336");
+        updateStatusDisplay("Tracking lost - move slowly", "#c07070");
     } else if (status.tileCount > 0) {
         updateStatusDisplay(QString("Scanning: %1 tiles | %2ms")
             .arg(status.tileCount)
-            .arg(status.lastProcessTimeMs, 0, 'f', 1), "#4CAF50");
+            .arg(status.lastProcessTimeMs, 0, 'f', 1), "#80a880");
     }
 }
 
 void AcquisitionPanel::configureForScanning() {
-    // Configure camera for optimal scanning performance across all ToupTek models
-    // Tested: E3ISPM09000KPA/KPB (9MP), E3ISPM05000KPA (5MP)
-
+    // Keep user's selected resolution for smooth scanning FPS.
+    // Quality improvements come from sharpening + AWB, not resolution switch.
     std::cout << "=== Scanning Configuration ===" << std::endl;
 
     if (camera_ && camera_->isOpen()) {
-        // Flush any pending frames to start fresh
         camera_->flushFrames();
-        std::cout << "  - Flushed pending frames for fresh start" << std::endl;
-
         auto format = camera_->getCurrentFormat();
-        std::cout << "Current resolution: " << format.width << "x" << format.height << std::endl;
-
-        // === AUTO-OPTIMIZE RESOLUTION FOR SCANNING ===
-        // For cameras with high resolution, automatically switch to a lower
-        // resolution that gives better FPS.  This is critical for cameras like
-        // E3ISPM05000KPA (2592x1944) which barely reach 30fps at full res.
-        // Target: width <= 2048 to ensure >= 30 FPS on most ToupTek cameras.
-        if (format.width > 2048 || format.height > 1536) {
-            std::cout << "HIGH-RES DETECTED (" << format.width << "x" << format.height
-                      << ") - looking for faster resolution..." << std::endl;
-
-            // Try resolution index 1 (second-highest, typically ~2048px or lower)
-            bool switched = camera_->setResolutionIndex(1);
-            if (switched) {
-                auto newFormat = camera_->getCurrentFormat();
-                std::cout << "  - Switched to " << newFormat.width << "x" << newFormat.height
-                          << " for better FPS" << std::endl;
-
-                // If still too large, try index 2
-                if (newFormat.width > 2048 || newFormat.height > 1536) {
-                    switched = camera_->setResolutionIndex(2);
-                    if (switched) {
-                        newFormat = camera_->getCurrentFormat();
-                        std::cout << "  - Switched to " << newFormat.width << "x" << newFormat.height << std::endl;
-                    }
-                }
-            }
-        }
-
-        // === EXPOSURE: Keep auto-exposure for universal compatibility ===
-        // Don't force manual exposure — different cameras and microscope
-        // setups have different light levels.  Auto-exposure with reasonable
-        // limits gives the best results across all ToupTek camera models.
-        // The ToupCam SDK's auto-exposure (set in toupcam_acquisition::open)
-        // already limits exposure to 30ms / gain 250 which caps at ~30fps.
-        // Just log the current setting.
-        std::cout << "  - Using auto-exposure (set by camera SDK)" << std::endl;
-        std::cout << "  - For sharper images: increase illumination brightness" << std::endl;
+        std::cout << "  Resolution: " << format.width << "x" << format.height << std::endl;
+        std::cout << "  Auto-exposure active (SDK managed)" << std::endl;
     }
 
-    // Configure ManualStitcher for high-res camera optimization
-    if (stitcher_) {
-        auto config = stitcher_->getConfig();
-
-        // Enable auto-downscaling for processing (critical for all cameras)
-        config.autoDownscaleForProcessing = true;
-        config.maxProcessingWidth = 1920;
-        config.maxProcessingHeight = 1080;
-
-        stitcher_->setConfig(config);
-        std::cout << "  - Frame processing: downscale to " << config.maxProcessingWidth
-                  << "x" << config.maxProcessingHeight << " for feature detection" << std::endl;
-    }
-
-    std::cout << "Tips for best scanning performance:" << std::endl;
-    std::cout << "  - Check 'High FPS' in Camera panel for lower-res cameras" << std::endl;
-    std::cout << "  - Increase illumination brightness" << std::endl;
-    std::cout << "  - Move stage slowly and steadily" << std::endl;
+    std::cout << "  Move stage slowly and steadily" << std::endl;
     std::cout << "===============================" << std::endl;
 }

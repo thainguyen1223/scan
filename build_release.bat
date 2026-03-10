@@ -1,9 +1,9 @@
 @echo off
-REM PathoCam Release Build Script
+REM ABT Scanner Release Build Script
 REM Builds both GUI application and IIIF server
 
 echo ============================================
-echo PathoCam Release Build
+echo ABT Scanner Release Build
 echo ============================================
 
 REM Check for Visual Studio compiler

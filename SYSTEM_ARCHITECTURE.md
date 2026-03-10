@@ -1,7 +1,7 @@
-# PathoCam - Mô Tả Chi Tiết Kiến Trúc Hệ Thống
+# ABT Scanner - Mô Tả Chi Tiết Kiến Trúc Hệ Thống
 
-> **Version:** 1.1.0
-> **Ngày cập nhật:** 2026-02-03
+> **Version:** 2.0.0
+> **Ngày cập nhật:** 2026-03-10
 > **Ngôn ngữ:** C++17
 > **Framework:** Qt 6.10.1, OpenCV, ToupCam SDK
 
@@ -9,7 +9,7 @@
 
 ## 1. Tổng Quan Hệ Thống
 
-PathoCam là hệ thống **Manual Whole Slide Imaging (mWSI)** - một phần mềm quét và ghép ảnh vi mô học tự động/bán tự động. Hệ thống cho phép người dùng thu thập các tile hình ảnh từ kính hiển vi, ghép chúng thành ảnh toàn bộ slide (Whole Slide Image), và xuất ra định dạng chuẩn y tế.
+ABT Scanner là hệ thống **Manual Whole Slide Imaging (mWSI)** - một phần mềm quét và ghép ảnh vi mô học tự động/bán tự động. Hệ thống cho phép người dùng thu thập các tile hình ảnh từ kính hiển vi, ghép chúng thành ảnh toàn bộ slide (Whole Slide Image), và xuất ra định dạng chuẩn y tế.
 
 ### Mục Tiêu:
 - **FREE alternative** cho các hệ thống quét slide thương mại như Promicra PRO-SCAN
@@ -33,7 +33,7 @@ PathoCam là hệ thống **Manual Whole Slide Imaging (mWSI)** - một phần m
 ## 2. Cấu Trúc Thư Mục Dự Án
 
 ```
-PathoCam/
+ABTScanner/
 ├── CMakeLists.txt              # CMake root configuration
 ├── README.md                   # Hướng dẫn build & chạy
 ├── SYSTEM_ARCHITECTURE.md      # File này - tài liệu kiến trúc
@@ -665,5 +665,5 @@ Loop closure detected! Matched keyframe 5 with 45 inliers
 
 ---
 
-_Document generated from PathoCam source code._
-_Last updated: 2026-02-03_
+_Document generated from ABT Scanner source code._
+_Last updated: 2026-03-10_

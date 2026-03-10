@@ -78,11 +78,11 @@ void SettingsDialog::setupUI() {
 }
 
 void SettingsDialog::loadSettings() {
-    QSettings settings("PathoCam", "WSI Scanner");
+    QSettings settings("ABT Scanner", "WSI Scanner");
     // Load settings...
 }
 
 void SettingsDialog::saveSettings() {
-    QSettings settings("PathoCam", "WSI Scanner");
+    QSettings settings("ABT Scanner", "WSI Scanner");
     // Save settings...
 }

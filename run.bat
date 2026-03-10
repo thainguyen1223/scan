@@ -2,7 +2,7 @@
 setlocal
 
 echo ========================================
-echo PathoCam - Manual WSI Scanner
+echo ABT Scanner - Manual WSI Scanner
 echo ========================================
 echo.
 

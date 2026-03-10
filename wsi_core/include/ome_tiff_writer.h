@@ -70,14 +70,14 @@ bool writeOmeTiff(const std::string& outputPath,
 bool writeSvs(const std::string& outputPath,
               const class StitchingCanvas& canvas,
               int levels = 4,
-              int jpegQuality = 92);
+              int jpegQuality = 95);
 
 // Write SVS with custom metadata
 bool writeSvs(const std::string& outputPath,
               const class StitchingCanvas& canvas,
               const OmeMetadata& metadata,
               int levels = 4,
-              int jpegQuality = 92);
+              int jpegQuality = 95);
 
 // ===== TilePyramid-based export (used by new pipeline) =====
 
@@ -96,13 +96,13 @@ bool writeOmeTiffFromPyramid(const std::string& outputPath,
 bool writeSvsFromPyramid(const std::string& outputPath,
                           const TilePyramid& pyramid,
                           int levels = 4,
-                          int jpegQuality = 92);
+                          int jpegQuality = 95);
 
 bool writeSvsFromPyramid(const std::string& outputPath,
                           const TilePyramid& pyramid,
                           const OmeMetadata& metadata,
                           int levels = 4,
-                          int jpegQuality = 92);
+                          int jpegQuality = 95);
 
 // Export TilePyramid level 0 as a single cv::Mat (composited image).
 // Used for PNG/JPEG single-image export.

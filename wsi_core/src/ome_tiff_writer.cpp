@@ -502,7 +502,7 @@ bool writeSvs(const std::string& outputPath,
         TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB);
         TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
         TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_JPEG);
-        TIFFSetField(tif, TIFFTAG_JPEGQUALITY, 80);
+        TIFFSetField(tif, TIFFTAG_JPEGQUALITY, 90);
         TIFFSetField(tif, TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE);
         TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, thumbH);
 
@@ -875,7 +875,7 @@ bool writeSvsFromPyramid(const std::string& outputPath,
         TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB);
         TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
         TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_JPEG);
-        TIFFSetField(tif, TIFFTAG_JPEGQUALITY, 80);
+        TIFFSetField(tif, TIFFTAG_JPEGQUALITY, 90);
         TIFFSetField(tif, TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE);
         TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, thumbH);
 

@@ -511,10 +511,15 @@ void GlTileRenderer::uploadTexture(GLuint texId, const cv::Mat& tile) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB,
                  rgb.cols, rgb.rows, 0,
                  GL_RGB, GL_UNSIGNED_BYTE, rgb.data);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    // Anisotropic filtering for better quality at oblique zoom levels
+    GLfloat maxAniso = 1.0f;
+    glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &maxAniso);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::min(maxAniso, 4.0f));
 }
 
 void GlTileRenderer::touchLRU(const TileCacheKey& key) {

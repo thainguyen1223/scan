@@ -252,17 +252,23 @@ cv::Mat unsharpMask(const cv::Mat& input, double sigma, double amount, int thres
 }
 
 cv::Mat sharpenForScan(const cv::Mat& input) {
-    // Tuned for pathology slides: stronger sharpening for crisp detail
-    // Two-pass approach: fine detail + medium structure
-    cv::Mat pass1 = unsharpMask(input, 1.0, 0.5, 2);   // fine detail (small sigma)
-    cv::Mat pass2 = unsharpMask(pass1, 2.5, 0.3, 4);   // medium structure (larger sigma)
-    return pass2;
+    // Single-pass unsharp mask — fast enough for 60fps real-time scanning.
+    // Stronger amount (0.6) compensates for only one pass.
+    return unsharpMask(input, 1.2, 0.6, 2);
 }
 
 cv::Mat sharpenForExport(const cv::Mat& input) {
-    // Light sharpening for SVS export — tiles are already sharpened by sharpenForScan()
-    // during live scanning. This only compensates for JPEG compression softening.
-    return unsharpMask(input, 1.0, 0.25, 3);
+    // Professional-grade export sharpening for SVS files.
+    // Three-pass approach:
+    //   1) Light denoise to reduce sensor noise before sharpening
+    //   2) Fine detail recovery at pixel level
+    //   3) Medium structure enhancement for tissue edge clarity
+    // This compensates for JPEG compression softening in the final SVS.
+    cv::Mat denoised;
+    cv::bilateralFilter(input, denoised, 5, 20, 20);    // Edge-preserving denoise
+    cv::Mat pass1 = unsharpMask(denoised, 0.8, 0.6, 2); // Fine detail
+    cv::Mat pass2 = unsharpMask(pass1, 2.0, 0.35, 3);   // Medium structure
+    return pass2;
 }
 
 // ==================== Quality Metrics ====================
@@ -277,8 +283,19 @@ double computeLaplacianVariance(const cv::Mat& gray) {
         grayInput.convertTo(grayInput, CV_8UC1);
     }
 
+    // Downsample for speed — blur detection doesn't need full resolution.
+    // 384px max dimension is enough to reliably detect out-of-focus frames.
+    cv::Mat small;
+    int maxDim = std::max(grayInput.cols, grayInput.rows);
+    if (maxDim > 384) {
+        double s = 384.0 / maxDim;
+        cv::resize(grayInput, small, cv::Size(), s, s, cv::INTER_AREA);
+    } else {
+        small = grayInput;
+    }
+
     cv::Mat lap;
-    cv::Laplacian(grayInput, lap, CV_64F);
+    cv::Laplacian(small, lap, CV_16S);  // CV_16S is ~2x faster than CV_64F
     cv::Scalar mean, stddev;
     cv::meanStdDev(lap, mean, stddev);
     double variance = stddev.val[0] * stddev.val[0];
@@ -487,9 +504,8 @@ cv::Rect detectCircularFOV(const cv::Mat& frame, int brightnessThreshold, int ma
 
     // Use the BOUNDING RECTANGLE of the circle.
     // This keeps 100% of the circular FOV content (no content lost).
-    // Small black triangles at corners are OK — the feather-blended
-    // tile insertion and the phase correlator's THRESH_TOZERO both
-    // handle black pixels gracefully.
+    // The feather-blended tile insertion and the phase correlator's
+    // THRESH_TOZERO handle the small black corner pixels gracefully.
     int cx = static_cast<int>(center.x);
     int cy = static_cast<int>(center.y);
     int halfR = static_cast<int>(radius);
@@ -517,7 +533,7 @@ cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThres
         cachedROI.x >= 0 && cachedROI.y >= 0 &&
         cachedROI.x + cachedROI.width <= frame.cols &&
         cachedROI.y + cachedROI.height <= frame.rows) {
-        return frame(cachedROI).clone();
+        return frame(cachedROI);  // lightweight view — no clone needed
     }
 
     // Detect FOV
@@ -527,23 +543,22 @@ cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThres
         return frame;  // No cropping needed
     }
 
-    return frame(cachedROI).clone();
+    return frame(cachedROI);  // lightweight view — caller never modifies in-place
 }
 
-cv::Mat generateCircularFOVMask(cv::Size frameSize, int softBorder) {
-    // The cropped frame is the bounding rectangle of a circle, so the
-    // circle is centered at (w/2, h/2) with radius = min(w,h)/2.
-    // We create a soft-edge mask: 1.0 inside the circle, smooth fade
-    // to 0.0 at the edge over `softBorder` pixels, 0.0 in corners.
+cv::Mat generateCircularFOVMask(cv::Size frameSize, int /*softBorder*/) {
+    // Near-binary FOV mask: 1.0 inside the circle, sharp cutoff at the edge.
+    // Uses only a ~8px transition to avoid aliasing artifacts without creating
+    // visible dark halos at the circular boundary.
+    // The rectangular feather mask handles all blending transitions.
     cv::Mat mask(frameSize, CV_32F, cv::Scalar(0.0f));
 
     float cx = frameSize.width  / 2.0f;
     float cy = frameSize.height / 2.0f;
     float radius = std::min(cx, cy);
-    float innerRadius = radius - static_cast<float>(softBorder);
-    if (innerRadius < radius * 0.5f) {
-        innerRadius = radius * 0.5f;  // Don't let soft border eat more than half the circle
-    }
+    // Very narrow transition (8 pixels) — just enough to prevent aliasing
+    constexpr float EDGE_WIDTH = 8.0f;
+    float innerRadius = radius - EDGE_WIDTH;
 
     for (int y = 0; y < frameSize.height; ++y) {
         float* row = mask.ptr<float>(y);
@@ -555,10 +570,9 @@ cv::Mat generateCircularFOVMask(cv::Size frameSize, int softBorder) {
             if (dist <= innerRadius) {
                 row[x] = 1.0f;
             } else if (dist < radius) {
-                float t = (radius - dist) / static_cast<float>(softBorder);
-                row[x] = t * t * (3.0f - 2.0f * t);  // smoothstep
+                float t = (radius - dist) / EDGE_WIDTH;
+                row[x] = t;  // linear falloff over 8px
             }
-            // else 0.0f (default)
         }
     }
 

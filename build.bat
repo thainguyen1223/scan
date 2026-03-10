@@ -2,7 +2,7 @@
 setlocal enabledelayedexpansion
 
 echo ========================================
-echo PathoCam Build Script
+echo ABT Scanner Build Script
 echo ========================================
 echo.
 
@@ -72,7 +72,7 @@ if %errorlevel% neq 0 (
 
 :: Build
 echo.
-echo Building PathoCam...
+echo Building ABT Scanner...
 echo.
 cmake --build . --config Release --parallel
 

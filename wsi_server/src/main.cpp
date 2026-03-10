@@ -5,7 +5,7 @@
 #include <filesystem>
 
 void printUsage(const char* programName) {
-    std::cout << "PathoCam IIIF Tile Server\n\n";
+    std::cout << "ABT Scanner IIIF Tile Server\n\n";
     std::cout << "Usage: " << programName << " [options] <image_files...>\n\n";
     std::cout << "Options:\n";
     std::cout << "  -p, --port <port>      Server port (default: 9090)\n";

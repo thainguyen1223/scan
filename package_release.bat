@@ -1,11 +1,11 @@
 @echo off
-REM PathoCam Release Packaging Script
+REM ABT Scanner Release Packaging Script
 REM Creates a distributable package with all dependencies
 
 setlocal enabledelayedexpansion
 
 echo ============================================
-echo PathoCam Release Packaging
+echo ABT Scanner Release Packaging
 echo ============================================
 
 REM Configuration - EDIT THESE PATHS TO MATCH YOUR SYSTEM
@@ -14,11 +14,11 @@ set OPENCV_PATH=C:\Users\Admin\Downloads\opencv\build
 set VCPKG_PATH=C:\Users\Admin\Downloads\vcpkg
 
 set BUILD_DIR=build_release
-set PACKAGE_DIR=PathoCam_Release
-set VERSION=1.0.0
+set PACKAGE_DIR=ABTScanner_Release
+set VERSION=2.0.0
 
 REM Check if build exists
-if not exist "%BUILD_DIR%\wsi_gui\Release\wsi_gui.exe" (
+if not exist "%BUILD_DIR%\wsi_gui\Release\ABTScanner.exe" (
     echo ============================================
     echo ERROR: Release build not found!
     echo ============================================
@@ -39,11 +39,12 @@ mkdir %PACKAGE_DIR%\bin
 mkdir %PACKAGE_DIR%\web
 mkdir %PACKAGE_DIR%\samples
 
-echo [2/6] Copying executables...
-copy "%BUILD_DIR%\wsi_gui\Release\wsi_gui.exe" "%PACKAGE_DIR%\bin\" >nul
+echo [2/6] Copying executables and toupcam DLL...
+copy "%BUILD_DIR%\wsi_gui\Release\ABTScanner.exe" "%PACKAGE_DIR%\bin\" >nul
 if exist "%BUILD_DIR%\wsi_server\Release\wsi_server.exe" (
     copy "%BUILD_DIR%\wsi_server\Release\wsi_server.exe" "%PACKAGE_DIR%\bin\" >nul
 )
+copy "libs\toupcam\lib\toupcam.dll" "%PACKAGE_DIR%\bin\" >nul 2>&1
 
 echo [3/6] Copying OpenCV DLLs...
 copy "%OPENCV_PATH%\x64\vc16\bin\opencv_world*.dll" "%PACKAGE_DIR%\bin\" >nul 2>&1
@@ -81,7 +82,7 @@ if exist "%VCPKG_PATH%\installed\x64-windows\bin" (
 echo [5/6] Running Qt deployment tool (windeployqt)...
 REM Run windeployqt to copy Qt6 DLLs (correct version 6.10.1)
 if exist "%QT6_PATH%\bin\windeployqt.exe" (
-    "%QT6_PATH%\bin\windeployqt.exe" "%PACKAGE_DIR%\bin\wsi_gui.exe" --release --no-translations
+    "%QT6_PATH%\bin\windeployqt.exe" "%PACKAGE_DIR%\bin\ABTScanner.exe" --release --no-translations
     echo    Qt DLLs deployed successfully (Qt 6.10.1).
 ) else (
     echo    ERROR: windeployqt not found! Qt DLLs will be missing.
@@ -99,14 +100,14 @@ echo Creating launcher scripts...
 (
 echo @echo off
 echo cd /d "%%~dp0bin"
-echo start wsi_gui.exe
-) > "%PACKAGE_DIR%\PathoCam.bat"
+echo start ABTScanner.exe
+) > "%PACKAGE_DIR%\ABTScanner.bat"
 
 (
 echo @echo off
 echo cd /d "%%~dp0bin"
 echo echo ============================================
-echo echo PathoCam - Image Viewer Server
+echo echo ABT Scanner - Image Viewer Server
 echo echo ============================================
 echo echo.
 echo if "%%1"=="" ^(
@@ -130,7 +131,7 @@ echo pause
 
 REM Create README
 (
-echo PathoCam - Manual WSI Scanner v%VERSION%
+echo ABT Scanner - Manual WSI Scanner v%VERSION%
 echo ==========================================
 echo.
 echo SYSTEM REQUIREMENTS:
@@ -140,7 +141,7 @@ echo   Download: https://aka.ms/vs/17/release/vc_redist.x64.exe
 echo.
 echo QUICK START:
 echo 1. Install VC++ Redistributable if not already installed
-echo 2. Run PathoCam.bat to start the desktop application
+echo 2. Run ABTScanner.bat to start the desktop application
 echo 3. Connect your USB microscope camera
 echo 4. Click "Start Scanning" and slowly move the stage
 echo 5. Use Save to export your stitched image
@@ -167,7 +168,7 @@ echo - If app won't start: Install VC++ Redistributable
 echo - If camera not detected: Check USB connection
 echo - Missing DLL error: Re-download the package
 echo.
-echo Created by PathoCam Team
+echo Created by ABT Team
 ) > "%PACKAGE_DIR%\README.txt"
 
 echo.
@@ -187,10 +188,10 @@ echo ============================================
 echo NEXT STEPS:
 echo ============================================
 echo.
-echo 1. TEST: Run %PACKAGE_DIR%\PathoCam.bat to verify it works
+echo 1. TEST: Run %PACKAGE_DIR%\ABTScanner.bat to verify it works
 echo.
 echo 2. ZIP: Right-click %PACKAGE_DIR% folder -^> Send to -^> Compressed folder
-echo    Or use: powershell Compress-Archive -Path %PACKAGE_DIR% -DestinationPath PathoCam_v%VERSION%.zip
+echo    Or use: powershell Compress-Archive -Path %PACKAGE_DIR% -DestinationPath ABTScanner_v%VERSION%.zip
 echo.
 echo 3. SHARE: Send the ZIP file to others
 echo.

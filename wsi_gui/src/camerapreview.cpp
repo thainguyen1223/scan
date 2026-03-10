@@ -10,6 +10,7 @@
 #include <QGroupBox>
 #include <QImage>
 #include <QPixmap>
+#include <QStyle>
 #include <QtConcurrent/QtConcurrent>
 
 CameraPreview::CameraPreview(wsi::CameraAcquisition* camera, QWidget* parent)
@@ -61,6 +62,8 @@ void CameraPreview::setupUI() {
 
     auto* btnRow = new QHBoxLayout();
     connectBtn_ = new QPushButton("Connect");
+    connectBtn_->setProperty("cssClass", "primary");
+    connectBtn_->setMinimumHeight(32);
     btnRow->addWidget(connectBtn_);
     deviceLayout->addLayout(btnRow);
 
@@ -73,7 +76,7 @@ void CameraPreview::setupUI() {
     previewLabel_ = new QLabel();
     previewLabel_->setMinimumSize(320, 240);
     previewLabel_->setAlignment(Qt::AlignCenter);
-    previewLabel_->setStyleSheet("background-color: #1a1a1a; border: 1px solid #333;");
+    previewLabel_->setStyleSheet("background-color: #14161a; border: 1px solid #2a2c34; border-radius: 6px;");
     previewLabel_->setText("No camera connected");
     previewLayout->addWidget(previewLabel_);
 
@@ -81,7 +84,7 @@ void CameraPreview::setupUI() {
     auto* statusRow = new QHBoxLayout();
     statusLabel_ = new QLabel("Status: Disconnected");
     fpsLabel_ = new QLabel("FPS: --");
-    fpsLabel_->setStyleSheet("color: #4CAF50; font-weight: bold;");
+    fpsLabel_->setStyleSheet("color: #80a880; font-weight: bold;");
     statusRow->addWidget(statusLabel_);
     statusRow->addStretch();
     statusRow->addWidget(fpsLabel_);
@@ -89,7 +92,10 @@ void CameraPreview::setupUI() {
 
     // USB warning label (hidden by default)
     usbWarningLabel_ = new QLabel();
-    usbWarningLabel_->setStyleSheet("color: #FF9800; background-color: #FFF3E0; padding: 5px; border-radius: 3px;");
+    usbWarningLabel_->setStyleSheet(
+        "color: #c0a060; background-color: #302a20; padding: 6px; "
+        "border-radius: 4px; border: 1px solid #484030;");
+    usbWarningLabel_->setWordWrap(true);
     usbWarningLabel_->setVisible(false);
     previewLayout->addWidget(usbWarningLabel_);
 
@@ -309,6 +315,9 @@ void CameraPreview::connectCamera() {
 
         isConnected_ = true;
         connectBtn_->setText("Disconnect");
+        connectBtn_->setProperty("cssClass", "danger");
+        connectBtn_->style()->unpolish(connectBtn_);
+        connectBtn_->style()->polish(connectBtn_);
 
         // Show current resolution in status (re-read after resolution change)
         auto format = camera_->getCurrentFormat();
@@ -329,7 +338,7 @@ void CameraPreview::connectCamera() {
 
         emit connected();
     } else {
-        statusLabel_->setText("Status: Failed to connect");
+        statusLabel_->setText("Failed to connect");
     }
 }
 
@@ -339,7 +348,10 @@ void CameraPreview::disconnectCamera() {
 
     isConnected_ = false;
     connectBtn_->setText("Connect");
-    statusLabel_->setText("Status: Disconnected");
+    connectBtn_->setProperty("cssClass", "primary");
+    connectBtn_->style()->unpolish(connectBtn_);
+    connectBtn_->style()->polish(connectBtn_);
+    statusLabel_->setText("Disconnected");
     previewLabel_->setText("No camera connected");
 
     emit disconnected();

@@ -91,6 +91,13 @@ private:
     // Internal: insert a region into level-0 tiles with feather blending
     std::vector<TileCoord> insertIntoLevel0(const cv::Mat& image, int worldX, int worldY);
 
+public:
+    // Compute frame-level gain correction by sampling ALL overlapping tiles.
+    // Returns per-channel gains (BGR). Call before insertImage() to apply
+    // uniform gain to the entire frame (avoids per-tile brightness inconsistency).
+    cv::Scalar computeFrameGain(const cv::Mat& image, int worldX, int worldY) const;
+
+private:
     // Internal: generate pyramid level N+1 from modified tiles at level N
     std::vector<TileCoord> generatePyramidLevel(int sourceLevel, const std::vector<TileCoord>& modifiedTiles);
 
@@ -104,7 +111,7 @@ private:
     // Feather mask cache
     cv::Mat featherMask_;
     cv::Size lastMaskSize_;
-    int featherBorder_ = 30;    // Tight feather: hides alignment errors without softening tile content
+    int featherBorder_ = 20;    // Feather width: narrow for crisp tile edges
     cv::Mat getFeatherMask(cv::Size size);
 
     // Circular FOV mask (set once after first FOV detection)

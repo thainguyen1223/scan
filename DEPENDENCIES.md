@@ -1,6 +1,6 @@
-# Danh Sách Thư Viện và Dependencies - PathoCam
+# Danh Sách Thư Viện và Dependencies - ABT Scanner
 
-Tài liệu này liệt kê tất cả các thư viện, công cụ và dependencies cần thiết để build và chạy dự án PathoCam.
+Tài liệu này liệt kê tất cả các thư viện, công cụ và dependencies cần thiết để build và chạy dự án ABT Scanner.
 
 ## 📋 Mục Lục
 
@@ -367,4 +367,4 @@ Nếu gặp vấn đề khi cài đặt dependencies, vui lòng:
 ---
 
 **Cập nhật lần cuối**: 2026-01-26
-**Phiên bản dự án**: PathoCam v1.0.0
+**Phiên bản dự án**: ABT Scanner v2.0.0

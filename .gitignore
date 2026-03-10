@@ -86,9 +86,14 @@ tmpclaude-*
 *.ome.tiff
 *.svs
 *.ndpi
+*.zip
 
-# YFB-T001 (hardware specific files - nếu không cần share)
-# YFB-T001/
+# Release package
+ABTScanner_Release/
+PathoCam_Release/
+
+# YFB-T001 (hardware specific files)
+YFB-T001/
 
 # Backup files
 *.bak
