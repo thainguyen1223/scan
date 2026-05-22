@@ -86,6 +86,9 @@ private:
     // Parse BlocksJson.json tile coordinates
     bool parseBlocksJson(const std::string& jsonPath);
 
+    // Parse Scan.txt (or similar) produced by scanner to build tiles list
+    bool parseScanTxt(const std::string& txtPath, const std::string& folderPath);
+
     // Load and insert a single tile into canvas
     bool loadTile(const std::string& blocksPath, const LandingMedTile& tile, StitchingCanvas& canvas);
 
@@ -96,6 +99,10 @@ private:
     std::vector<LandingMedTile> tiles_;
     std::string lastError_;
     ProgressCallback progressCallback_;
+    // If a raw scanner TXT is used, this stores the images subfolder name (e.g., "Images")
+    std::string imagesSubfolder_;
+    // Whether the last parse used a Scan.txt (raw scanner folder)
+    bool usedScanTxt_ = false;
 };
 
 } // namespace wsi

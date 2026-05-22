@@ -6,6 +6,9 @@
 #include <fstream>
 #include <filesystem>
 #include <algorithm>
+#include <sstream>
+#include <cctype>
+#include <map>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -14,6 +17,15 @@ namespace wsi {
 
 LandingMedImporter::LandingMedImporter() = default;
 LandingMedImporter::~LandingMedImporter() = default;
+
+// Helper trim
+static inline std::string trim(const std::string& s) {
+    size_t a = 0;
+    while (a < s.size() && std::isspace((unsigned char)s[a])) ++a;
+    size_t b = s.size();
+    while (b > a && std::isspace((unsigned char)s[b-1])) --b;
+    return s.substr(a, b-a);
+}
 
 std::string LandingMedImporter::findMainJson(const std::string& folderPath) {
     fs::path folder(folderPath);
@@ -162,23 +174,155 @@ bool LandingMedImporter::parseBlocksJson(const std::string& jsonPath) {
     }
 }
 
+bool LandingMedImporter::parseScanTxt(const std::string& txtPath, const std::string& folderPath) {
+    try {
+        std::ifstream file(txtPath);
+        if (!file.is_open()) {
+            lastError_ = "Cannot open Scan.txt: " + txtPath;
+            return false;
+        }
+
+        std::string line;
+        bool inImages = false;
+        std::map<std::string, std::string> header;
+        tiles_.clear();
+        int idx = 0;
+
+        while (std::getline(file, line)) {
+            line = trim(line);
+            if (line.empty()) continue;
+            if (line.rfind(";", 0) == 0) continue; // comment
+            if (!inImages) {
+                if (line.size() > 0 && line.front() == '[') {
+                    std::string sec = line;
+                    std::transform(sec.begin(), sec.end(), sec.begin(), [](unsigned char c){ return std::tolower(c); });
+                    if (sec == "[images]") {
+                        inImages = true;
+                        continue;
+                    }
+                }
+
+                // parse key=value
+                size_t eq = line.find('=');
+                if (eq != std::string::npos) {
+                    std::string key = trim(line.substr(0, eq));
+                    std::string val = trim(line.substr(eq + 1));
+                    header[key] = val;
+                }
+            }
+            else {
+                // image lines: id=filename,x,y  or filename,x,y
+                std::string left = line;
+                // remove possible index prefix
+                size_t eq = left.find('=');
+                if (eq != std::string::npos) left = trim(left.substr(eq + 1));
+
+                // split by comma or whitespace
+                std::vector<std::string> parts;
+                std::stringstream ss(left);
+                std::string token;
+                while (std::getline(ss, token, ',')) {
+                    parts.push_back(trim(token));
+                }
+                if (parts.empty()) continue;
+
+                std::string fname = parts[0];
+                int x = 0, y = 0;
+                if (parts.size() >= 3) {
+                    try { x = std::stoi(parts[1]); } catch(...) { x = 0; }
+                    try { y = std::stoi(parts[2]); } catch(...) { y = 0; }
+                } else {
+                    // try whitespace split
+                    std::stringstream ss2(left);
+                    std::vector<std::string> p2;
+                    while (ss2 >> token) p2.push_back(token);
+                    if (p2.size() >= 3) {
+                        fname = p2[0];
+                        try { x = std::stoi(p2[1]); } catch(...) { x = 0; }
+                        try { y = std::stoi(p2[2]); } catch(...) { y = 0; }
+                    }
+                }
+
+                LandingMedTile tile{};
+                tile.index = idx++;
+                tile.level = 0;
+                tile.column = 0;
+                tile.row = 0;
+                tile.coreX = x;
+                tile.coreY = y;
+                int imgW = 1024, imgH = 1024;
+                if (header.count("ImageWidth")) {
+                    try { imgW = std::stoi(header["ImageWidth"]); } catch(...) {}
+                }
+                if (header.count("ImageHeight")) {
+                    try { imgH = std::stoi(header["ImageHeight"]); } catch(...) {}
+                }
+                tile.coreWidth = imgW;
+                tile.coreHeight = imgH;
+                tile.imageWidth = imgW;
+                tile.imageHeight = imgH;
+                tile.imageName = fname;
+                tile.blueBackground = 240.0;
+                tile.greenBackground = 240.0;
+                tile.redBackground = 240.0;
+
+                tiles_.push_back(tile);
+            }
+        }
+
+        // populate scanInfo_
+        if (header.count("ColumnCount")) {
+            try { scanInfo_.columns = std::stoi(header["ColumnCount"]); } catch(...) { }
+        }
+        if (header.count("RowCount")) {
+            try { scanInfo_.rows = std::stoi(header["RowCount"]); } catch(...) { }
+        }
+        if (header.count("ImageWidth")) {
+            try { scanInfo_.cameraWidth = std::stoi(header["ImageWidth"]); } catch(...) { }
+        }
+        if (header.count("ImageHeight")) {
+            try { scanInfo_.cameraHeight = std::stoi(header["ImageHeight"]); } catch(...) { }
+        }
+        if (header.count("ImagesPath")) {
+            imagesSubfolder_ = header["ImagesPath"];
+        }
+
+        usedScanTxt_ = true;
+
+        if (tiles_.empty()) {
+            lastError_ = "No tiles parsed from Scan.txt";
+            return false;
+        }
+
+        return true;
+    }
+    catch (const std::exception& e) {
+        lastError_ = std::string("Error parsing Scan.txt: ") + e.what();
+        return false;
+    }
+}
+
 bool LandingMedImporter::loadTile(const std::string& blocksPath,
                                    const LandingMedTile& tile,
                                    StitchingCanvas& canvas) {
-    // Construct path: Blocks/L{level:02d}/{imageName}
-    char levelDir[8];
-    snprintf(levelDir, sizeof(levelDir), "L%02d", tile.level);
-
-    fs::path tilePath = fs::path(blocksPath) / levelDir / tile.imageName;
-
+    // First try direct path: blocksPath / imageName (useful for raw scanner Images folder)
+    fs::path tilePath = fs::path(blocksPath) / tile.imageName;
     if (!fs::exists(tilePath)) {
-        // Try without leading zero in level directory
-        char levelDir2[8];
-        snprintf(levelDir2, sizeof(levelDir2), "L%d", tile.level);
-        tilePath = fs::path(blocksPath) / levelDir2 / tile.imageName;
+        // Construct path: Blocks/L{level:02d}/{imageName}
+        char levelDir[8];
+        snprintf(levelDir, sizeof(levelDir), "L%02d", tile.level);
+
+        tilePath = fs::path(blocksPath) / levelDir / tile.imageName;
 
         if (!fs::exists(tilePath)) {
-            return false;  // Skip missing tiles silently
+            // Try without leading zero in level directory
+            char levelDir2[8];
+            snprintf(levelDir2, sizeof(levelDir2), "L%d", tile.level);
+            tilePath = fs::path(blocksPath) / levelDir2 / tile.imageName;
+
+            if (!fs::exists(tilePath)) {
+                return false;  // Skip missing tiles silently
+            }
         }
     }
 
@@ -204,43 +348,62 @@ bool LandingMedImporter::import(const std::string& folderPath, StitchingCanvas& 
 
     // Find main JSON file
     std::string mainJson = findMainJson(folderPath);
-    if (mainJson.empty()) {
-        lastError_ = "No metadata JSON file found in folder";
-        return false;
-    }
-
-    // Parse metadata
-    if (!parseMetadata(mainJson)) {
-        return false;
-    }
-
-    // Find Data folder with BlocksJson.json
     fs::path dataFolder = folder / "Data";
     fs::path blocksJsonPath = dataFolder / "BlocksJson.json";
-
-    if (!fs::exists(blocksJsonPath)) {
-        // Try without Data subfolder
-        blocksJsonPath = folder / "BlocksJson.json";
-    }
-
-    if (!fs::exists(blocksJsonPath)) {
-        lastError_ = "BlocksJson.json not found";
-        return false;
-    }
-
-    // Parse blocks JSON
-    if (!parseBlocksJson(blocksJsonPath.string())) {
-        return false;
-    }
-
-    // Find Blocks folder
     fs::path blocksFolder = folder / "Blocks";
-    if (!fs::exists(blocksFolder)) {
-        blocksFolder = dataFolder / "Blocks";
+
+    if (mainJson.empty()) {
+        // Try to detect scanner "Scan.txt" and parse coordinates directly
+        fs::path scanTxt = folder / "Scan.txt";
+        if (!fs::exists(scanTxt)) scanTxt = folder / "scan.txt";
+
+        if (fs::exists(scanTxt)) {
+            if (!parseScanTxt(scanTxt.string(), folderPath)) {
+                return false;
+            }
+
+            // If ImagesPath provided, use it as blocksFolder
+            if (!imagesSubfolder_.empty()) {
+                blocksFolder = folder / imagesSubfolder_;
+            } else {
+                blocksFolder = folder;
+            }
+        }
+        else {
+            lastError_ = "No metadata JSON file found in folder";
+            return false;
+        }
     }
-    if (!fs::exists(blocksFolder)) {
-        lastError_ = "Blocks folder not found";
-        return false;
+    else {
+        // Parse metadata
+        if (!parseMetadata(mainJson)) {
+            return false;
+        }
+
+        // Find Data folder with BlocksJson.json
+        if (!fs::exists(blocksJsonPath)) {
+            // Try without Data subfolder
+            blocksJsonPath = folder / "BlocksJson.json";
+        }
+
+        if (!fs::exists(blocksJsonPath)) {
+            lastError_ = "BlocksJson.json not found";
+            return false;
+        }
+
+        // Parse blocks JSON
+        if (!parseBlocksJson(blocksJsonPath.string())) {
+            return false;
+        }
+
+        // Find Blocks folder
+        if (!fs::exists(blocksFolder)) {
+            blocksFolder = dataFolder / "Blocks";
+        }
+        if (!fs::exists(blocksFolder)) {
+            lastError_ = "Blocks folder not found";
+            return false;
+        }
     }
 
     // Clear canvas before importing
@@ -285,42 +448,61 @@ bool LandingMedImporter::importBaseLevel(const std::string& folderPath, Stitchin
 
     // Find main JSON file
     std::string mainJson = findMainJson(folderPath);
-    if (mainJson.empty()) {
-        lastError_ = "No metadata JSON file found in folder";
-        return false;
-    }
-
-    // Parse metadata
-    if (!parseMetadata(mainJson)) {
-        return false;
-    }
-
-    // Find Data folder with BlocksJson.json
     fs::path dataFolder = folder / "Data";
     fs::path blocksJsonPath = dataFolder / "BlocksJson.json";
-
-    if (!fs::exists(blocksJsonPath)) {
-        blocksJsonPath = folder / "BlocksJson.json";
-    }
-
-    if (!fs::exists(blocksJsonPath)) {
-        lastError_ = "BlocksJson.json not found";
-        return false;
-    }
-
-    // Parse blocks JSON
-    if (!parseBlocksJson(blocksJsonPath.string())) {
-        return false;
-    }
-
-    // Find Blocks folder
     fs::path blocksFolder = folder / "Blocks";
-    if (!fs::exists(blocksFolder)) {
-        blocksFolder = dataFolder / "Blocks";
+
+    if (mainJson.empty()) {
+        // Try to detect scanner "Scan.txt" and parse coordinates directly
+        fs::path scanTxt = folder / "Scan.txt";
+        if (!fs::exists(scanTxt)) scanTxt = folder / "scan.txt";
+
+        if (fs::exists(scanTxt)) {
+            if (!parseScanTxt(scanTxt.string(), folderPath)) {
+                return false;
+            }
+
+            // If ImagesPath provided, use it as blocksFolder
+            if (!imagesSubfolder_.empty()) {
+                blocksFolder = folder / imagesSubfolder_;
+            } else {
+                blocksFolder = folder;
+            }
+        }
+        else {
+            lastError_ = "No metadata JSON file found in folder";
+            return false;
+        }
     }
-    if (!fs::exists(blocksFolder)) {
-        lastError_ = "Blocks folder not found";
-        return false;
+    else {
+        // Parse metadata
+        if (!parseMetadata(mainJson)) {
+            return false;
+        }
+
+        // Find Data folder with BlocksJson.json
+        if (!fs::exists(blocksJsonPath)) {
+            blocksJsonPath = folder / "BlocksJson.json";
+        }
+
+        if (!fs::exists(blocksJsonPath)) {
+            lastError_ = "BlocksJson.json not found";
+            return false;
+        }
+
+        // Parse blocks JSON
+        if (!parseBlocksJson(blocksJsonPath.string())) {
+            return false;
+        }
+
+        // Find Blocks folder
+        if (!fs::exists(blocksFolder)) {
+            blocksFolder = dataFolder / "Blocks";
+        }
+        if (!fs::exists(blocksFolder)) {
+            lastError_ = "Blocks folder not found";
+            return false;
+        }
     }
 
     // Clear canvas before importing
