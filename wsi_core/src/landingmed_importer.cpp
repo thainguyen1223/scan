@@ -185,6 +185,8 @@ bool LandingMedImporter::parseScanTxt(const std::string& txtPath, const std::str
         std::string line;
         bool inImages = false;
         std::map<std::string, std::string> header;
+        std::map<std::string, int> rowMap;
+        std::map<std::string, int> colMap;
         tiles_.clear();
         int idx = 0;
 
@@ -211,37 +213,48 @@ bool LandingMedImporter::parseScanTxt(const std::string& txtPath, const std::str
                 }
             }
             else {
-                // image lines: id=filename,x,y  or filename,x,y
-                std::string left = line;
-                // remove possible index prefix
-                size_t eq = left.find('=');
-                if (eq != std::string::npos) left = trim(left.substr(eq + 1));
+                // Supported formats in [Images]:
+                // 1) Row001x001=1942 + Col001x001=11 (LandingMed scanner style)
+                // 2) id=filename,x,y or filename,x,y (fallback style)
+                size_t eq = line.find('=');
+                if (eq == std::string::npos) {
+                    continue;
+                }
 
-                // split by comma or whitespace
+                std::string key = trim(line.substr(0, eq));
+                std::string val = trim(line.substr(eq + 1));
+
+                if (key.rfind("Row", 0) == 0 && key.size() > 3) {
+                    try {
+                        rowMap[key.substr(3)] = std::stoi(val);
+                    } catch(...) {
+                    }
+                    continue;
+                }
+                if (key.rfind("Col", 0) == 0 && key.size() > 3) {
+                    try {
+                        colMap[key.substr(3)] = std::stoi(val);
+                    } catch(...) {
+                    }
+                    continue;
+                }
+
+                // Fallback parse: id=filename,x,y
+                std::string left = val;
                 std::vector<std::string> parts;
                 std::stringstream ss(left);
                 std::string token;
                 while (std::getline(ss, token, ',')) {
                     parts.push_back(trim(token));
                 }
-                if (parts.empty()) continue;
+                if (parts.size() < 3) {
+                    continue;
+                }
 
                 std::string fname = parts[0];
                 int x = 0, y = 0;
-                if (parts.size() >= 3) {
-                    try { x = std::stoi(parts[1]); } catch(...) { x = 0; }
-                    try { y = std::stoi(parts[2]); } catch(...) { y = 0; }
-                } else {
-                    // try whitespace split
-                    std::stringstream ss2(left);
-                    std::vector<std::string> p2;
-                    while (ss2 >> token) p2.push_back(token);
-                    if (p2.size() >= 3) {
-                        fname = p2[0];
-                        try { x = std::stoi(p2[1]); } catch(...) { x = 0; }
-                        try { y = std::stoi(p2[2]); } catch(...) { y = 0; }
-                    }
-                }
+                try { x = std::stoi(parts[1]); } catch(...) { x = 0; }
+                try { y = std::stoi(parts[2]); } catch(...) { y = 0; }
 
                 LandingMedTile tile{};
                 tile.index = idx++;
@@ -257,6 +270,78 @@ bool LandingMedImporter::parseScanTxt(const std::string& txtPath, const std::str
                 if (header.count("ImageHeight")) {
                     try { imgH = std::stoi(header["ImageHeight"]); } catch(...) {}
                 }
+                tile.coreWidth = imgW;
+                tile.coreHeight = imgH;
+                tile.imageWidth = imgW;
+                tile.imageHeight = imgH;
+                tile.imageName = fname;
+                tile.blueBackground = 240.0;
+                tile.greenBackground = 240.0;
+                tile.redBackground = 240.0;
+
+                tiles_.push_back(tile);
+            }
+        }
+
+        // Build tiles from RowXXXxYYY + ColXXXxYYY if present
+        if (!rowMap.empty() && !colMap.empty()) {
+            tiles_.clear();
+            idx = 0;
+
+            int imgW = 1024, imgH = 1024;
+            if (header.count("ImageWidth")) {
+                try { imgW = std::stoi(header["ImageWidth"]); } catch(...) {}
+            }
+            if (header.count("ImageHeight")) {
+                try { imgH = std::stoi(header["ImageHeight"]); } catch(...) {}
+            }
+
+            std::string filePattern = "IMG%1x%2.jpg";
+            if (header.count("ImageFileName") && !header["ImageFileName"].empty()) {
+                filePattern = header["ImageFileName"];
+            }
+
+            auto zeroPad3 = [](int n) {
+                char buf[16];
+                snprintf(buf, sizeof(buf), "%03d", n);
+                return std::string(buf);
+            };
+
+            for (const auto& kv : rowMap) {
+                const std::string& key = kv.first; // e.g., 001x001
+                auto itCol = colMap.find(key);
+                if (itCol == colMap.end()) {
+                    continue;
+                }
+
+                // Parse row/col index from key
+                size_t xpos = key.find('x');
+                int rowIdx = 0;
+                int colIdx = 0;
+                if (xpos != std::string::npos) {
+                    try { rowIdx = std::stoi(key.substr(0, xpos)); } catch(...) { rowIdx = 0; }
+                    try { colIdx = std::stoi(key.substr(xpos + 1)); } catch(...) { colIdx = 0; }
+                }
+
+                std::string rowStr = zeroPad3(rowIdx);
+                std::string colStr = zeroPad3(colIdx);
+                std::string fname = filePattern;
+                size_t p1 = fname.find("%1");
+                if (p1 != std::string::npos) {
+                    fname.replace(p1, 2, rowStr);
+                }
+                size_t p2 = fname.find("%2");
+                if (p2 != std::string::npos) {
+                    fname.replace(p2, 2, colStr);
+                }
+
+                LandingMedTile tile{};
+                tile.index = idx++;
+                tile.level = 0;
+                tile.column = colIdx;
+                tile.row = rowIdx;
+                tile.coreX = itCol->second;
+                tile.coreY = kv.second;
                 tile.coreWidth = imgW;
                 tile.coreHeight = imgH;
                 tile.imageWidth = imgW;
