@@ -46,9 +46,9 @@ Nếu bạn cần cập nhật các DLLs (ví dụ: nâng cấp Qt hoặc OpenCV
 1. Cài đặt Qt6, OpenCV, vcpkg trên máy của bạn
 2. Chỉnh sửa đường dẫn trong `bundle_vendor.bat`:
    ```bat
-   set QT_BIN=C:\Qt\6.10.2\msvc2022_64\bin
-   set OPENCV_BIN=C:\Users\Admin\Downloads\opencv\build\x64\vc16\bin
-   set VCPKG_BIN=C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\bin
+   set QT_BIN=C:\Newfolder\congty\6.10.3\msvc2022_64\bin
+   set OPENCV_BIN=C:\Newfolder\congty\opencv\build\x64\vc16\bin
+   set VCPKG_BIN=C:\Newfolder\congty\vcpkg\installed\x64-windows\bin
    ```
 3. Chạy `bundle_vendor.bat` để cập nhật vendor folder
 

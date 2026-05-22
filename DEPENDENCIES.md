@@ -94,7 +94,7 @@ vcpkg install opencv[core,highgui,imgproc,videoio]:x64-windows
 - **Download**: https://github.com/opencv/opencv/releases
 - **Giải nén vào**: `C:\Users\Admin\Downloads\opencv\build`
 - **Biến môi trường**:
-  ```bat
+  ```bat  
   set OPENCV_PATH=C:\Users\Admin\Downloads\opencv\build
   set OpenCV_DIR=%OPENCV_PATH%\x64\vc16
   set PATH=%OPENCV_PATH%\x64\vc16\bin;%PATH%
@@ -153,7 +153,7 @@ uvicorn[standard]>=0.24.0
 
 # Image Processing
 Pillow>=10.0.0
-numpy>=1.24.0
+numpy>=1.24.0   
 
 # TIFF Support
 tifffile>=2023.7.0

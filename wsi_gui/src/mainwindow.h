@@ -58,6 +58,7 @@ private slots:
     void onAcquisitionStarted();
     void onAcquisitionProgress(int current, int total);
     void onAcquisitionCompleted();
+    void onAcquisitionReset();
     void onAcquisitionError(const QString& error);
     void onPreviewUpdated(const QImage& preview);
     void onLiveFrameUpdated(const QImage& frame, double posX, double posY, double scale);
@@ -65,12 +66,13 @@ private slots:
 
     // New pipeline slots
     void onPipelineStatusUpdated(wsi::PipelineStatus status);
-    void onPipelineLiveFrame(cv::Mat frame, double worldX, double worldY, double worldW, double worldH);
+    void onPipelineLiveFrame(cv::Mat frame, double worldX, double worldY, double worldW, double worldH, double blurScore);
     void onPipelineError(QString message);
 
     void onStartScan();
     void onStageSettings();
     void updateStatusBar();
+    void onPreviewFrame(cv::Mat frame, double worldW, double worldH, double blurScore);
 
 private:
     void createActions();
@@ -102,6 +104,7 @@ private:
     QProgressBar* progressBar_;
     QLabel* fpsLabel_;
     QLabel* memoryLabel_;
+    QLabel* coordLabel_;
 
     // Core components
     std::unique_ptr<wsi::CameraAcquisition> camera_;
@@ -120,6 +123,16 @@ private:
     // State
     QString currentProjectPath_;
     bool isAcquiring_ = false;
+
+    // Preview-mode phase correlation (for live status before scanning)
+    cv::Mat previewPrevGray_;
+    cv::Mat previewHann_;
+
+    // Last known scan position — used to anchor preview frame near scanned tiles
+    cv::Point2d lastScanPos_{0, 0};
+
+    // Cached FOV bounding rect for preview crop (same as pipeline's fovROI_)
+    cv::Rect previewFovROI_;
 
     // Timers
     QTimer* statusTimer_;

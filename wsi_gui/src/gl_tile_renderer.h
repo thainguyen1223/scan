@@ -43,7 +43,7 @@ public:
 
     // ── Live frame ──────────────────────────────────────────────
     // frame: downscaled display image; worldW/worldH: actual world size (may differ)
-    void setLiveFrame(const cv::Mat& frame, double worldX, double worldY, double worldW, double worldH);
+    void setLiveFrame(const cv::Mat& frame, double worldX, double worldY, double worldW, double worldH, double blurScore = 0.0);
 
     // ── View control ────────────────────────────────────────────
     double zoom() const { return zoom_; }
@@ -90,6 +90,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
@@ -99,6 +100,7 @@ private:
     void drawGrid();
     void drawMinimap();
     void drawStatusOverlay();
+    void drawRuler();
 
     // ── Shader setup ────────────────────────────────────────────
     void initTileShader();
@@ -173,12 +175,21 @@ private:
     int tileWidth_ = 640;    // For grid drawing
     int tileHeight_ = 480;
 
+    // Ruler
+    QPoint cursorPos_;
+
     // Status
     wsi::PipelineStatus lastStatus_;
+    double blurScore_ = 0.0;
+    double blurThreshold_ = 25.0;
 
     // Update throttle
     QTimer* refreshTimer_ = nullptr;
     bool needsRepaint_ = true;
+
+    // Auto-resume follow: re-enables followCamera_ after N ms of no manual pan/zoom
+    QTimer* followResumeTimer_ = nullptr;
+    static constexpr int kFollowResumeMs = 4000; // 4 seconds idle → follow re-engages
 
     // Projection matrix (ortho, updated on resize)
     float projMatrix_[16]{};

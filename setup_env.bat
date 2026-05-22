@@ -6,19 +6,22 @@ echo.
 
 :: IMPORTANT: Edit these paths to match your installation
 :: Qt6 installation path
-set QT6_PATH=C:\Qt\6.10.2\msvc2022_64
+@REM set QT6_PATH=C:\Qt\6.10.2\msvc2022_64
+
+set QT6_PATH=C:\Newfolder\congty\6.10.3\msvc2022_64
 
 :: OpenCV installation path
-set OPENCV_PATH=C:\Users\Admin\Downloads\opencv\build
-
+@REM set OPENCV_PATH=C:\Users\Admin\Downloads\opencv\build
+set OPENCV_PATH=C:\Newfolder\congty\opencv\build
 :: vcpkg installation path (for libtiff, OpenSSL)
-set VCPKG_PATH=C:\Users\Admin\Downloads\vcpkg
+@REM set VCPKG_PATH=C:\Users\Admin\Downloads\vcpkg
+set VCPKG_PATH=C:\Newfolder\congty\vcpkg
 
 :: ========================================
 :: Set environment variables
 :: ========================================
 
-set Qt6_DIR=%QT6_PATH%\lib\cmake\Qt6
+set Qt6_DIR=%QT6_PATH%\\\cmake\Qt6
 set OpenCV_DIR=%OPENCV_PATH%
 
 :: Add to PATH

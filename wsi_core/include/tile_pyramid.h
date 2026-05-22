@@ -111,7 +111,7 @@ private:
     // Feather mask cache
     cv::Mat featherMask_;
     cv::Size lastMaskSize_;
-    int featherBorder_ = 20;    // Feather width: narrow for crisp tile edges
+    int featherBorder_ = 80;    // Feather width: wider for smoother seam blending
     cv::Mat getFeatherMask(cv::Size size);
 
     // Circular FOV mask (set once after first FOV detection)

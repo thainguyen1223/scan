@@ -13,6 +13,31 @@ endif()
 # Disable CUDA in OpenCV if present
 set(OpenCV_CUDA OFF CACHE BOOL "Disable OpenCV CUDA" FORCE)
 
+# ================= C++ OPTIMIZATIONS FOR SCANNER =================
+# Default to Release mode if not specified (crucial for performance)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Choose the type of build." FORCE)
+endif()
+
+# Hardware accelerations (AVX2, Multi-threading, Fast Math)
+if(MSVC)
+    message(STATUS "Configuring MSVC optimizations: AVX2, /fp:fast, /MP")
+    add_compile_options(/O2 /Ob2 /Oi /Ot /arch:AVX2 /fp:fast /MP)
+else()
+    message(STATUS "Configuring GCC/Clang optimizations: -O3, -march=native")
+    add_compile_options(-O3 -march=native -ffast-math)
+endif()
+
+# Enable OpenMP for parallel processing if available
+find_package(OpenMP QUIET)
+if(OpenMP_CXX_FOUND)
+    message(STATUS "OpenMP found - Multi-threading enabled")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${OpenMP_EXE_LINKER_FLAGS}")
+    add_definitions(-DHAVE_OPENMP)
+endif()
+# =================================================================
+
 # Build options
 option(BUILD_GUI "Build Qt6 GUI application" ON)
 option(BUILD_SERVER "Build IIIF tile server" ON)

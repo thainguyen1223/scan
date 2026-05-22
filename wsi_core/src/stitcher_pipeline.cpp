@@ -94,6 +94,7 @@ void StitcherPipeline::resetSession() {
     keyframes_.clear();
     trackingLost_ = false;
     consecutiveFailures_ = 0;
+    postRelocGuardFrames_ = 0;
     referenceBrightness_ = -1.0;
     exposureGain_ = 1.0;
     tilePositions_.clear();
@@ -153,7 +154,21 @@ PipelineStatus StitcherPipeline::lastStatus() const {
 // ════════════════════════════════════════════════════════════════
 
 void StitcherPipeline::captureLoop() {
+    // Track camera frame counter to avoid re-processing the same frame.
+    // ToupCam re-serves the latest frame on every grabFrame call until the SDK
+    // delivers a new one; without dedup the ring buffer fills with duplicates,
+    // causing phase correlation to report (0,0) / conf=1.0 forever.
+    // getFrameCount() returns 0 for non-ToupCam backends — check is bypassed.
+    uint64_t lastSeenFrameCount = camera_->getFrameCount();
+
     while (!stopRequested_.load(std::memory_order_acquire)) {
+        // Skip if no new frame from camera yet (ToupCam only)
+        uint64_t currentFrameCount = camera_->getFrameCount();
+        if (currentFrameCount > 0 && currentFrameCount == lastSeenFrameCount) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+
         Frame* slot = ringBuffer_.tryBeginWrite();
         if (!slot) {
             // Buffer full - stitcher is behind. Yield briefly.
@@ -170,6 +185,7 @@ void StitcherPipeline::captureLoop() {
             continue;
         }
 
+        lastSeenFrameCount = currentFrameCount;
         slot->timestamp = ts;
         slot->sequence = captureFrameCount_++;
         ringBuffer_.endWrite();
@@ -243,10 +259,10 @@ void StitcherPipeline::stitcherLoop() {
                 double s = 1024.0 / maxDim;
                 cv::resize(postProcessed, displayFrame, cv::Size(), s, s, cv::INTER_AREA);
             } else {
-                displayFrame = postProcessed;
+                displayFrame = postProcessed.clone();  // sub-matrix có step sai → clone để liên tục
             }
 
-            emit liveFrameReady(displayFrame, liveX, liveY, worldW, worldH);
+            emit liveFrameReady(displayFrame, liveX, liveY, worldW, worldH, result.blurScore);
             lastLiveEmit_ = nowLive;
         }
 
@@ -279,6 +295,10 @@ void StitcherPipeline::stitcherLoop() {
             status.stitchFps = stFps;
             status.lastProcessTimeMs = processMs;
             status.blurScore = result.blurScore;
+            {
+                std::lock_guard<std::mutex> lk(configMutex_);
+                status.blurThreshold = config_.blurThreshold;
+            }
             status.movement = result.movement;
             status.phaseConfidence = result.phaseConfidence;
             status.tracking = !result.trackingLost;
@@ -318,23 +338,29 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
     cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
     result.blurScore = computeBlurScore(gray);
 
+    bool isBlurry = false;
     if (result.blurScore < cfg.blurThreshold) {
         result.tooBlurry = true;
-        return result;
+        isBlurry = true;
+        // Bắt buộc KHÔNG RETURN ở đây!
+        // Giải phẫu học thuật toán: Nếu cắt đứt track tại đây vì hình mờ,
+        // khung hình nét tiếp theo sẽ bị cách quá xa, mất 100% overlap,
+        // dẫn tới rớt track hoàn toàn. Ta phải tính offset của cả hình mờ.
     }
 
-    // 3. First frame - just set reference and insert as first tile
+    // 3. First frame - set reference; insert tile only when stitching is enabled
     if (!hasFirstFrame_) {
         correlator_.setReference(gray);
         lastFrame_ = gray;
         hasFirstFrame_ = true;
 
-        // Insert first tile at origin (with contrast enhancement)
-        cv::Mat enhanced;
-        frame.convertTo(enhanced, -1, 1.10, -12);
-        insertTile(enhanced, globalPosition_);
-        storeKeyframe(gray, globalPosition_);
-        result.captured = true;
+        if (stitchingEnabled_.load(std::memory_order_acquire)) {
+            cv::Mat enhanced;
+            frame.convertTo(enhanced, -1, 1.10, -12);
+            insertTile(enhanced, globalPosition_);
+            storeKeyframe(gray, globalPosition_);
+            result.captured = true;
+        }
         return result;
     }
 
@@ -377,7 +403,11 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
                 trackingLost_ = false;
                 consecutiveFailures_ = 0;
                 result.relocalized = true;
-                // Don't insert tile on relocalization - wait for next good frame
+                // Guard: suppress tile insertion for the next N frames while phase
+                // correlation re-establishes a stable reference.  This prevents the
+                // first few post-relocalization frames (which may still have uncertain
+                // position) from writing misaligned tiles over existing scan data.
+                postRelocGuardFrames_ = kPostRelocGuardFrames;
                 return result;
             }
         }
@@ -398,49 +428,62 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
     }
     if (result.movement > cfg.maxMovement) {
         result.tooMuchMovement = true;
-        // Update reference & position so we can recover once the user slows down
-        // (otherwise the reference becomes stale and nothing ever matches again)
-        globalPosition_.x += offset.x;
-        globalPosition_.y += offset.y;
-        correlator_.setReference(gray);
-        lastFrame_ = gray;
-        consecutiveFailures_ = 0;
-        return result;
+        // Mặc dù di chuyển nhanh, ta vẫn KHÔNG return để tránh bị bỏ dở (gap đen).
+        // Nếu thuật toán đã track thành công (tìm ra translation), ta cứ cho phép ghép ảnh.
     }
 
     // 8. Update global position
     globalPosition_.x += offset.x;
     globalPosition_.y += offset.y;
 
-    // 9. Apply subtle contrast enhancement before tile insertion.
-    //    This makes tissue details pop (darks darker, lights brighter)
-    //    matching the visual quality of professional scanning software.
-    //    alpha=1.10 + beta=-12 creates an S-curve effect at pixel ~120.
-    //    Cost: <0.5ms (in-place convertTo on the cropped frame).
-    cv::Mat enhanced;
-    frame.convertTo(enhanced, -1, 1.10, -12);
-    insertTile(enhanced, globalPosition_);
-    result.captured = true;
+    // 9. Count down post-relocalization guard before allowing tile insertion
+    if (postRelocGuardFrames_ > 0) {
+        --postRelocGuardFrames_;
+        // Update tracking reference so phase correlation stays locked in,
+        // but do not write tiles — position may still be drifting toward ground truth.
+        correlator_.setReference(gray);
+        lastFrame_ = gray;
+        consecutiveFailures_ = 0;
+        trackingLost_ = false;
+        return result;
+    }
 
-    // 10. Update reference for next frame
+    if (!isBlurry && stitchingEnabled_.load(std::memory_order_acquire)) {
+        // 10. Apply subtle contrast enhancement before tile insertion.
+        //     This makes tissue details pop (darks darker, lights brighter)
+        //     matching the visual quality of professional scanning software.
+        //     alpha=1.10 + beta=-12 creates an S-curve effect at pixel ~120.
+        //     Cost: <0.5ms (in-place convertTo on the cropped frame).
+        cv::Mat enhanced;
+        frame.convertTo(enhanced, -1, 1.10, -12);
+
+        // Tự động làm nét thêm ảnh (ưu tiên quang học)
+        enhanced = sharpenForScan(enhanced);
+
+        insertTile(enhanced, globalPosition_);
+        result.captured = true;
+    }
+
+    // 11. Update reference for next frame
     correlator_.setReference(gray);
     lastFrame_ = gray;
     consecutiveFailures_ = 0;
     trackingLost_ = false;
 
-    // 11. Keyframe storage
-    if (cfg.enableRelocalization && (tileCount_ % cfg.keyframeInterval == 0)) {
+    // 12. Keyframe storage — only when stitching; in preview mode tileCount_=0 always
+    if (cfg.enableRelocalization && stitchingEnabled_.load(std::memory_order_acquire) &&
+        tileCount_ > 0 && (tileCount_ % cfg.keyframeInterval == 0)) {
         storeKeyframe(gray, globalPosition_);
     }
 
-    // 12. Loop closure check
+    // 13. Loop closure check
     if (cfg.enableLoopClosure && tileCount_ > 10) {
         if (detectLoopClosure(globalPosition_)) {
             result.loopClosed = true;
         }
     }
 
-    // 13. Global alignment
+    // 14. Global alignment
     if (cfg.enableLoopClosure && cfg.globalAlignmentInterval > 0 &&
         (tileCount_ - lastGlobalAlignTile_) >= cfg.globalAlignmentInterval) {
         if (runGlobalAlignment()) {
@@ -467,15 +510,14 @@ cv::Mat StitcherPipeline::preprocessFrame(const cv::Mat& raw) {
     }
 
     if (cfg.enableFOVCrop) {
-        frame = cropToFOV(frame, fovROI_, cfg.fovBrightnessThreshold, cfg.fovMarginPixels);
+        frame = cropToFOV(frame, fovROI_, cfg.fovBrightnessThreshold, cfg.fovMarginPixels, cfg.fovMarginPixelsX);
 
-        // After first successful FOV detection, generate a circular alpha
-        // mask and set it on the tile pyramid. This mask ensures smooth
-        // blending at the circular FOV boundary (no seam artifacts).
         if (!fovMaskSet_ && !fovROI_.empty()) {
-            cv::Mat fovMask = generateCircularFOVMask(
-                cv::Size(fovROI_.width, fovROI_.height), 50);
-            pyramid_->setFOVMask(fovMask);
+            // Inscribed-square crop: all pixels are inside the circular FOV,
+            // so no circular FOV mask is needed. The feather mask alone handles
+            // edge blending. Setting a circular mask here would incorrectly
+            // zero the 4 corners of the inscribed square (which ARE inside
+            // the lens circle), causing dark seam artifacts.
             fovMaskSet_ = true;
         }
     }
@@ -782,6 +824,10 @@ void StitcherPipeline::storeKeyframe(const cv::Mat& gray, const cv::Point2d& pos
     kf.position = position;
     kf.tileIndex = tileCount_;
 
+    // Extract ORB features for relocalization robustness
+    auto orb = cv::ORB::create(500);
+    orb->detectAndCompute(kf.image, cv::noArray(), kf.keypoints, kf.descriptors);
+
     keyframes_.push_back(std::move(kf));
 
     // Evict oldest if over limit
@@ -792,6 +838,12 @@ void StitcherPipeline::storeKeyframe(const cv::Mat& gray, const cv::Point2d& pos
 
 bool StitcherPipeline::tryRelocalize(const cv::Mat& frame, cv::Point2d& newPosition) {
     if (keyframes_.empty()) return false;
+
+    PipelineConfig cfg;
+    {
+        std::lock_guard<std::mutex> lk(configMutex_);
+        cfg = config_;
+    }
 
     // Resize current frame to match keyframe size
     cv::Mat current;
@@ -804,23 +856,68 @@ bool StitcherPipeline::tryRelocalize(const cv::Mat& frame, cv::Point2d& newPosit
         current = frame;
     }
 
-    // Try phase correlation against each keyframe (newest first)
-    PhaseCorrelator relocCorrelator;
-    relocCorrelator.setProcessingSize(256, 256);
-    relocCorrelator.setConfidenceThreshold(0.2); // Higher threshold for relocalization
+    // Extract ORB for current frame
+    auto orb = cv::ORB::create(500);
+    std::vector<cv::KeyPoint> currKp;
+    cv::Mat currDesc;
+    orb->detectAndCompute(current, cv::noArray(), currKp, currDesc);
 
-    double bestConfidence = 0.0;
+    if (currDesc.empty() || currDesc.rows < cfg.orbMinMatches) {
+        return false;
+    }
+
+    cv::BFMatcher matcher(cv::NORM_HAMMING, true);
+
+    // Relocalization requires much stronger geometric evidence than normal ORB fallback.
+    // With only ~20% spatial overlap, RANSAC inlier count collapses — raising this threshold
+    // directly rejects low-overlap false positives that caused tile misalignment.
+    const int relocMinInliers = std::max(15, cfg.orbMinMatches * 2);
+
+    int bestInliers = 0;
     cv::Point2d bestOffset;
     int bestKeyframeIdx = -1;
 
     for (int i = static_cast<int>(keyframes_.size()) - 1; i >= 0; --i) {
-        relocCorrelator.setReference(keyframes_[i].image);
-        RegistrationResult reg = relocCorrelator.estimateFromReference(current);
+        const auto& kf = keyframes_[i];
+        if (kf.descriptors.empty()) continue;
 
-        if (reg.valid && reg.confidence > bestConfidence) {
-            bestConfidence = reg.confidence;
-            bestOffset = reg.translation;
+        std::vector<cv::DMatch> matches;
+        matcher.match(kf.descriptors, currDesc, matches);
+
+        if (static_cast<int>(matches.size()) < relocMinInliers) continue;
+
+        // Sort by distance, keep best 80%
+        std::sort(matches.begin(), matches.end(),
+                  [](const cv::DMatch& a, const cv::DMatch& b) { return a.distance < b.distance; });
+        size_t keepN = std::max(static_cast<size_t>(relocMinInliers),
+                                static_cast<size_t>(matches.size() * 0.8));
+        if (keepN < matches.size()) matches.resize(keepN);
+
+        std::vector<cv::Point2f> pts1, pts2;
+        pts1.reserve(matches.size());
+        pts2.reserve(matches.size());
+        for (const auto& m : matches) {
+            pts1.push_back(kf.keypoints[m.queryIdx].pt);
+            pts2.push_back(currKp[m.trainIdx].pt);
+        }
+
+        std::vector<uchar> inlierMask;
+        cv::Mat H = cv::estimateAffinePartial2D(pts1, pts2, inlierMask,
+                                                 cv::RANSAC, cfg.ransacThreshold);
+        if (H.empty()) continue;
+
+        int inliers = cv::countNonZero(inlierMask);
+        double inlierRatio = static_cast<double>(inliers) / static_cast<double>(matches.size());
+
+        // Require both a minimum absolute count AND a minimum geometric consistency ratio.
+        // Low overlap produces many outlier matches → low ratio even if absolute count passes.
+        if (inliers > bestInliers && inliers >= relocMinInliers && inlierRatio >= 0.35) {
+            bestInliers = inliers;
+            bestOffset = cv::Point2d(H.at<double>(0, 2), H.at<double>(1, 2));
             bestKeyframeIdx = i;
+
+            // Short-circuit if we found a very good match
+            if (inliers > 30) break;
         }
     }
 
@@ -927,8 +1024,12 @@ cv::Mat StitcherPipeline::compensateExposure(const cv::Mat& frame) {
     cv::Scalar frameMean = cv::mean(frame(centerROI));
 
     if (referenceBrightness_ < 0) {
-        // First frame: store per-channel reference
-        referenceBrightness_ = (frameMean[0] + frameMean[1] + frameMean[2]) / 3.0;
+        double meanBright = (frameMean[0] + frameMean[1] + frameMean[2]) / 3.0;
+        // Skip frames that are nearly saturated (out-of-focus / no sample) —
+        // they have no channel variation and would produce a bad reference.
+        if (meanBright > 230.0) return frame;
+        // Good frame: store as reference for future compensation
+        referenceBrightness_ = meanBright;
         referenceMeanBGR_ = frameMean;
         return frame;
     }

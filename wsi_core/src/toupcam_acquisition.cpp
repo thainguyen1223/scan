@@ -48,6 +48,10 @@ public:
     double actualFps_ = 0.0;
     int frameCount_ = 0;
 
+    // Monotonically increasing sequence — incremented AFTER each new frame is stored
+    // in currentFrame_. Used by the pipeline to detect truly new frames.
+    std::atomic<uint64_t> deliveredSeq_{0};
+
     // Current resolution
     unsigned int currentWidth_ = 0;
     unsigned int currentHeight_ = 0;
@@ -136,6 +140,7 @@ public:
                 currentWidth_ = width;
                 currentHeight_ = height;
                 frameReady_ = true;
+                deliveredSeq_.fetch_add(1, std::memory_order_release);
             }
             // Notify waiting threads
             frameCV_.notify_one();
@@ -500,6 +505,10 @@ unsigned short ToupCamAcquisition::getGain() const {
     unsigned short gain = 0;
     Toupcam_get_ExpoAGain(impl_->handle_, &gain);
     return gain;
+}
+
+uint64_t ToupCamAcquisition::getFrameCount() const {
+    return impl_->deliveredSeq_.load(std::memory_order_acquire);
 }
 
 bool ToupCamAcquisition::setAutoWhiteBalance() {

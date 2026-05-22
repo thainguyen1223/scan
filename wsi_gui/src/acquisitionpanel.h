@@ -31,6 +31,12 @@ public:
     AcquisitionPanel(wsi::CameraAcquisition* camera, wsi::StitchingCanvas* canvas, QWidget* parent = nullptr);
     ~AcquisitionPanel();
 
+    void setStartEnabled(bool enabled);
+    bool isStartEnabled() const;
+
+    // Update status labels from live preview frames (before scanning starts)
+    void updatePreviewStatus(double blurScore, double movement, double confidence);
+
 signals:
     void started();
     void progress(int current, int total);
@@ -40,7 +46,8 @@ signals:
     void liveFrameUpdated(const QImage& frame, double posX, double posY, double scale);
     void backgroundUpdated(const QImage& background, double originX, double originY, double worldScale);
     void requestFrame();
-    void configChanged();  // Emitted when any setting (including post-processing) changes
+    void configChanged();
+    void resetRequested();
 
 public slots:
     void startScanning();

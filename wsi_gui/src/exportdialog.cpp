@@ -43,7 +43,10 @@ void ExportDialog::setupUI() {
     pathEdit_ = new QLineEdit();
 
     // Set default export directory only (user chooses filename and format)
-    QString defaultDir = "D:/Backup/DELL/ABT/PathoCam/wsi_core/test";
+    // QString defaultDir = "D:/Backup/DELL/ABT/PathoCam/wsi_core/test";
+    QString defaultDir = "C:/Newfolder/congty/ABTScanner/PathoCam/wsi_core/test";
+
+    
     QDir dir(defaultDir);
     if (!dir.exists()) {
         dir.mkpath(".");
@@ -63,6 +66,14 @@ void ExportDialog::setupUI() {
     formatCombo_->addItem("OME-TIFF (.ome.tiff) - Scientific format");
     formatCombo_->addItem("SVS - Aperio (.svs) - Pathology viewers");
     outputLayout->addRow("Format:", formatCombo_);
+
+    objectiveCombo_ = new QComboBox();
+    objectiveCombo_->addItem("4x  — 2.50 µm/px",  QVariant::fromValue(4));
+    objectiveCombo_->addItem("10x — 1.00 µm/px",  QVariant::fromValue(10));
+    objectiveCombo_->addItem("40x — 0.25 µm/px",  QVariant::fromValue(40));
+    objectiveCombo_->addItem("100x — 0.10 µm/px", QVariant::fromValue(100));
+    objectiveCombo_->setCurrentIndex(1);  // default: 10x
+    outputLayout->addRow("Objective:", objectiveCombo_);
 
     pyramidLevels_ = new QSpinBox();
     pyramidLevels_->setRange(1, 10);
@@ -94,6 +105,28 @@ void ExportDialog::setupUI() {
     connect(browseBtn, &QPushButton::clicked, this, &ExportDialog::onBrowse);
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
     connect(exportBtn, &QPushButton::clicked, this, &ExportDialog::onExport);
+}
+
+wsi::OmeMetadata ExportDialog::buildMetadata() const {
+    wsi::OmeMetadata meta;
+    int mag = objectiveCombo_->currentData().toInt();
+
+    double pixSize = 0.25 * (40.0 / mag);  // calibrated from 40x baseline
+
+    meta.magnification  = mag;
+    meta.objectiveLens  = std::to_string(mag) + "x";
+    meta.pixelSizeX     = pixSize;
+    meta.pixelSizeY     = pixSize;
+
+    switch (mag) {
+        case 4:   meta.numericalAperture = 0.10; break;
+        case 10:  meta.numericalAperture = 0.25; break;
+        case 40:  meta.numericalAperture = 0.65; break;
+        case 100: meta.numericalAperture = 1.25; break;
+        default:  meta.numericalAperture = 0.25; break;
+    }
+
+    return meta;
 }
 
 void ExportDialog::onBrowse() {
@@ -149,21 +182,19 @@ void ExportDialog::onExport() {
 
     std::string outputPath = path.toStdString();
     int levels = pyramidLevels_->value();
+    wsi::OmeMetadata meta = buildMetadata();
 
-    // Use TilePyramid if available (new pipeline), else fall back to StitchingCanvas
     if (pyramid_) {
-        // TilePyramid-based export
         switch (formatCombo_->currentIndex()) {
             case 0:  // BigTIFF
-                success = wsi::writeOmeTiffFromPyramid(outputPath, *pyramid_, levels);
+            case 3:  // OME-TIFF
+                success = wsi::writeOmeTiffFromPyramid(outputPath, *pyramid_, meta, levels);
                 break;
             case 1:  // PNG
             case 2:  // JPEG
             {
                 cv::Mat image = wsi::exportPyramidToMat(*pyramid_);
                 if (!image.empty()) {
-                    cv::Mat rgbImage;
-                    cv::cvtColor(image, rgbImage, cv::COLOR_BGR2RGB);
                     std::vector<int> params;
                     if (formatCombo_->currentIndex() == 2) {
                         params.push_back(cv::IMWRITE_JPEG_QUALITY);
@@ -172,33 +203,28 @@ void ExportDialog::onExport() {
                         params.push_back(cv::IMWRITE_PNG_COMPRESSION);
                         params.push_back(6);
                     }
-                    success = cv::imwrite(outputPath, rgbImage, params);
+                    success = cv::imwrite(outputPath, image, params);
                 }
                 break;
             }
-            case 3:  // OME-TIFF
-                success = wsi::writeOmeTiffFromPyramid(outputPath, *pyramid_, levels);
-                break;
             case 4:  // SVS
-                success = wsi::writeSvsFromPyramid(outputPath, *pyramid_, levels);
+                success = wsi::writeSvsFromPyramid(outputPath, *pyramid_, meta, levels);
                 break;
             default:
-                success = wsi::writeOmeTiffFromPyramid(outputPath, *pyramid_, levels);
+                success = wsi::writeOmeTiffFromPyramid(outputPath, *pyramid_, meta, levels);
                 break;
         }
     } else if (canvas_) {
-        // Legacy StitchingCanvas-based export
         switch (formatCombo_->currentIndex()) {
             case 0:  // BigTIFF
-                success = wsi::writeOmeTiff(outputPath, *canvas_, levels);
+            case 3:  // OME-TIFF
+                success = wsi::writeOmeTiff(outputPath, *canvas_, meta, levels);
                 break;
             case 1:  // PNG
             case 2:  // JPEG
             {
                 cv::Mat image = canvas_->exportLevel(0);
                 if (!image.empty()) {
-                    cv::Mat rgbImage;
-                    cv::cvtColor(image, rgbImage, cv::COLOR_BGR2RGB);
                     std::vector<int> params;
                     if (formatCombo_->currentIndex() == 2) {
                         params.push_back(cv::IMWRITE_JPEG_QUALITY);
@@ -207,18 +233,15 @@ void ExportDialog::onExport() {
                         params.push_back(cv::IMWRITE_PNG_COMPRESSION);
                         params.push_back(6);
                     }
-                    success = cv::imwrite(outputPath, rgbImage, params);
+                    success = cv::imwrite(outputPath, image, params);
                 }
                 break;
             }
-            case 3:  // OME-TIFF
-                success = wsi::writeOmeTiff(outputPath, *canvas_, levels);
-                break;
             case 4:  // SVS
-                success = wsi::writeSvs(outputPath, *canvas_, levels);
+                success = wsi::writeSvs(outputPath, *canvas_, meta, levels);
                 break;
             default:
-                success = wsi::writeOmeTiff(outputPath, *canvas_, levels);
+                success = wsi::writeOmeTiff(outputPath, *canvas_, meta, levels);
                 break;
         }
     } else {

@@ -6,9 +6,10 @@ echo ABT Scanner - Manual WSI Scanner
 echo ========================================
 echo.
 
-set EXE_PATH=build_tmp\wsi_gui\Release\wsi_gui.exe
-set QT_PATH=C:\Qt\6.10.2\msvc2022_64
-set OPENCV_PATH=C:\Users\Admin\Downloads\opencv\build\x64\vc16\bin
+set EXE_PATH=build_tmp\wsi_gui\Release\ABTScanner.exe
+set QT_PATH=C:\Newfolder\congty\6.10.3\msvc2022_64
+set TOUPCAM_LIB=libs\toupcam\lib
+set VCRT_PATH=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT
 
 :: Check if executable exists
 if not exist "%EXE_PATH%" (
@@ -22,33 +23,36 @@ if not exist "%EXE_PATH%" (
     )
 )
 
-:: Add Qt and OpenCV to PATH
-set PATH=%QT_PATH%\bin;%OPENCV_PATH%;%PATH%
+:: Add Qt to PATH
+set PATH=%QT_PATH%\bin;%PATH%
 
-:: Copy required DLLs if not present
+:: Deploy Qt DLLs if not present
 if not exist "build_tmp\wsi_gui\Release\Qt6Core.dll" (
     echo Deploying Qt DLLs...
     "%QT_PATH%\bin\windeployqt.exe" "%EXE_PATH%"
 )
 
-if not exist "build_tmp\wsi_gui\Release\opencv_world4120.dll" (
-    echo Copying OpenCV DLL...
-    copy "%OPENCV_PATH%\opencv_world4120.dll" "build_tmp\wsi_gui\Release\" >nul 2>&1
+:: Copy ToupCam DLL if not present
+if not exist "build_tmp\wsi_gui\Release\toupcam.dll" (
+    echo Copying ToupCam DLL...
+    copy "%TOUPCAM_LIB%\toupcam.dll" "build_tmp\wsi_gui\Release\" >nul 2>&1
 )
 
-if not exist "build_tmp\wsi_gui\Release\Qt6Multimedia.dll" (
-    echo Copying Qt Multimedia DLLs...
-    copy "%QT_PATH%\bin\Qt6Multimedia.dll" "build_tmp\wsi_gui\Release\" >nul 2>&1
-    copy "%QT_PATH%\bin\Qt6MultimediaWidgets.dll" "build_tmp\wsi_gui\Release\" >nul 2>&1
-    copy "%QT_PATH%\bin\Qt6OpenGL.dll" "build_tmp\wsi_gui\Release\" >nul 2>&1
-    copy "%QT_PATH%\bin\Qt6OpenGLWidgets.dll" "build_tmp\wsi_gui\Release\" >nul 2>&1
+:: Copy VC runtime DLLs if not present
+if not exist "build_tmp\wsi_gui\Release\vcruntime140.dll" (
+    echo Copying VC runtime DLLs...
+    copy "%VCRT_PATH%\vcruntime140.dll" "build_tmp\wsi_gui\Release\" >nul 2>&1
+    copy "%VCRT_PATH%\vcruntime140_1.dll" "build_tmp\wsi_gui\Release\" >nul 2>&1
+    copy "%VCRT_PATH%\msvcp140.dll" "build_tmp\wsi_gui\Release\" >nul 2>&1
+    copy "%VCRT_PATH%\msvcp140_1.dll" "build_tmp\wsi_gui\Release\" >nul 2>&1
+    copy "%VCRT_PATH%\msvcp140_2.dll" "build_tmp\wsi_gui\Release\" >nul 2>&1
 )
 
 :: Run the application
 echo.
-echo Starting PathoCam...
+echo Starting ABT Scanner...
 echo.
 cd build_tmp\wsi_gui\Release
-start "" wsi_gui.exe
+start "" ABTScanner.exe
 
 exit /b 0

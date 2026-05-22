@@ -47,12 +47,12 @@ cv::Mat correctVignette(const cv::Mat& input, const cv::Mat& vignetteMap);
 // Returns empty Rect if detection fails (frame is used as-is).
 // `brightnessThreshold` - pixels above this value are considered part of the FOV.
 // `marginPixels` - extra pixels to keep around the detected circle.
-cv::Rect detectCircularFOV(const cv::Mat& frame, int brightnessThreshold = 25, int marginPixels = 5);
+cv::Rect detectCircularFOV(const cv::Mat& frame, int brightnessThreshold = 25, int marginPixels = 80, int marginPixelsX = 250);
 
 // Crop frame to the circular FOV bounding rectangle.
 // If cachedROI is provided and non-empty, uses it directly (fast path).
 // Otherwise detects the FOV and updates cachedROI.
-cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThreshold = 25, int marginPixels = 5);
+cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThreshold = 25, int marginPixels = 80, int marginPixelsX = 250);
 
 // Generate a soft circular alpha mask for the cropped FOV frame.
 // The mask is 1.0 inside the circle, fades to 0.0 at the circle edge

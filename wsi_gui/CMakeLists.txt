@@ -50,6 +50,7 @@ set(SOURCES
     src/imageviewer.cpp
     src/scanningcanvas.cpp
     src/gl_tile_renderer.cpp
+    src/histogram_widget.cpp
 )
 
 # Header files
@@ -64,6 +65,7 @@ set(HEADERS
     src/imageviewer.h
     src/scanningcanvas.h
     src/gl_tile_renderer.h
+    src/histogram_widget.h
 )
 
 # Add stage settings dialog only if SerialPort is available

@@ -90,6 +90,15 @@ GlTileRenderer::GlTileRenderer(wsi::TilePyramid* pyramid, QWidget* parent)
         }
     });
     refreshTimer_->start();
+
+    // Auto-resume follow after idle period
+    followResumeTimer_ = new QTimer(this);
+    followResumeTimer_->setSingleShot(true);
+    followResumeTimer_->setInterval(kFollowResumeMs);
+    connect(followResumeTimer_, &QTimer::timeout, this, [this]() {
+        followCamera_ = true;
+        needsRepaint_ = true;
+    });
 }
 
 GlTileRenderer::~GlTileRenderer() {
@@ -194,6 +203,7 @@ void GlTileRenderer::paintGL() {
     }
 
     drawStatusOverlay();
+    drawRuler();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -273,9 +283,13 @@ void GlTileRenderer::drawLiveFrame() {
     // Upload texture if dirty
     if (liveTextureDirty_) {
         cv::Mat rgb;
-        cv::cvtColor(liveFrameMat_, rgb, cv::COLOR_BGR2RGB);
+        // Ensure continuous memory before cvtColor — sub-matrix views have non-standard step
+        cv::Mat src = liveFrameMat_.isContinuous() ? liveFrameMat_ : liveFrameMat_.clone();
+        cv::cvtColor(src, rgb, cv::COLOR_BGR2RGB);
 
         glBindTexture(GL_TEXTURE_2D, liveTexture_);
+        // Set row alignment to 1 byte — cv::Mat rows may not be 4-byte aligned
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB,
                      rgb.cols, rgb.rows, 0,
                      GL_RGB, GL_UNSIGNED_BYTE, rgb.data);
@@ -297,8 +311,17 @@ void GlTileRenderer::drawLiveFrame() {
     tileShader_->setUniformValue("uResolution", QVector2D(width(), height()));
     tileShader_->setUniformValue("uAlpha", 1.0f);
     tileShader_->setUniformValue("uRect", QVector4D(sx, sy, sw, sh));
+    // Border color: green=sharp, yellow=borderline, red=blurry
+    QVector4D borderColor;
+    if (blurScore_ >= blurThreshold_ * 1.5) {
+        borderColor = QVector4D(0.0f, 0.85f, 0.35f, 1.0f);  // green
+    } else if (blurScore_ >= blurThreshold_ * 0.7) {
+        borderColor = QVector4D(1.0f, 0.75f, 0.0f, 1.0f);   // yellow
+    } else {
+        borderColor = QVector4D(0.95f, 0.15f, 0.10f, 1.0f); // red
+    }
     tileShader_->setUniformValue("uDrawBorder", true);
-    tileShader_->setUniformValue("uBorderColor", QVector4D(0.0f, 0.78f, 0.39f, 1.0f)); // Green
+    tileShader_->setUniformValue("uBorderColor", borderColor);
     // Border width in texcoord space: 3 pixels / tile screen size
     float borderTex = (sw > 0) ? 3.0f / sw : 0.01f;
     tileShader_->setUniformValue("uBorderWidth", borderTex);
@@ -429,7 +452,14 @@ void GlTileRenderer::drawMinimap() {
                 liveFrameMat_.cols * scale,
                 liveFrameMat_.rows * scale
             );
-            painter.setPen(QPen(QColor(0, 200, 100), 2));
+            QColor mmLiveColor;
+            if (blurScore_ >= blurThreshold_ * 1.5)
+                mmLiveColor = QColor(0, 200, 100);
+            else if (blurScore_ >= blurThreshold_ * 0.7)
+                mmLiveColor = QColor(220, 180, 0);
+            else
+                mmLiveColor = QColor(220, 40, 30);
+            painter.setPen(QPen(mmLiveColor, 2));
             painter.drawRect(liveRect);
         }
     }
@@ -443,8 +473,41 @@ void GlTileRenderer::drawMinimap() {
 
 void GlTileRenderer::drawStatusOverlay() {
     QPainter painter(this);
-    painter.setPen(Qt::white);
 
+    // Blur indicator bar at bottom (12px tall)
+    const int barH = 12;
+    const int barY = height() - barH;
+    const int barW = width();
+
+    // Background
+    painter.fillRect(0, barY, barW, barH, QColor(20, 20, 20, 200));
+
+    // Filled portion — clamp ratio to [0, 1] for display, cap at 3x threshold
+    double ratio = (blurThreshold_ > 0) ? blurScore_ / (blurThreshold_ * 3.0) : 0.0;
+    ratio = std::min(1.0, std::max(0.0, ratio));
+    int fillW = static_cast<int>(ratio * barW);
+
+    QColor barColor;
+    if (blurScore_ >= blurThreshold_ * 1.5) {
+        barColor = QColor(40, 200, 80);   // green — sharp
+    } else if (blurScore_ >= blurThreshold_ * 0.7) {
+        barColor = QColor(220, 180, 0);   // yellow — borderline
+    } else {
+        barColor = QColor(220, 40, 30);   // red — blurry
+    }
+    if (fillW > 0) {
+        painter.fillRect(0, barY, fillW, barH, barColor);
+    }
+
+    // Label
+    painter.setPen(Qt::white);
+    QString blurLabel = QString("Blur: %1").arg(blurScore_, 0, 'f', 1);
+    painter.setFont(QFont("Arial", 7));
+    painter.drawText(4, barY + barH - 2, blurLabel);
+
+    // Info text — above the blur bar
+    painter.setPen(Qt::white);
+    painter.setFont(QFont());  // reset to default font
     QString followStr = followCamera_ ? " [Follow ON]" : " [Follow OFF]";
     QString info = QString("Zoom: %1%  Pos: (%2, %3)  Tiles: %4%5")
         .arg(zoom_ * 100, 0, 'f', 0)
@@ -452,14 +515,8 @@ void GlTileRenderer::drawStatusOverlay() {
         .arg(lastStatus_.position.y, 0, 'f', 0)
         .arg(lastStatus_.tileCount)
         .arg(followStr);
-    painter.drawText(10, height() - 10, info);
+    painter.drawText(10, height() - barH - 6, info);
 
-    // Follow mode border
-    if (followCamera_) {
-        painter.setPen(QPen(QColor(0, 200, 100), 2));
-        painter.setBrush(Qt::NoBrush);
-        painter.drawRect(2, 2, width() - 4, height() - 4);
-    }
 
     painter.end();
 }
@@ -508,6 +565,7 @@ void GlTileRenderer::uploadTexture(GLuint texId, const cv::Mat& tile) {
     }
 
     glBindTexture(GL_TEXTURE_2D, texId);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB,
                  rgb.cols, rgb.rows, 0,
                  GL_RGB, GL_UNSIGNED_BYTE, rgb.data);
@@ -574,27 +632,40 @@ void GlTileRenderer::invalidateAllTiles() {
 // Public API
 // ═══════════════════════════════════════════════════════════════
 
-void GlTileRenderer::setLiveFrame(const cv::Mat& frame, double worldX, double worldY, double worldW, double worldH) {
+void GlTileRenderer::setLiveFrame(const cv::Mat& frame, double worldX, double worldY, double worldW, double worldH, double blurScore) {
     QMutexLocker lock(&liveFrameMutex_);
     liveFrameMat_ = frame;
+    blurScore_ = blurScore;
     liveWorldX_ = worldX;
     liveWorldY_ = worldY;
     liveWorldW_ = worldW;
     liveWorldH_ = worldH;
     liveTextureDirty_ = true;
 
-    // Follow camera — center on actual world size, not display frame pixel size
+    // Follow camera — lazy pan: only scroll when live frame drifts near the edge
     if (followCamera_ && !frame.empty()) {
         double actualW = (worldW > 0) ? worldW : frame.cols;
         double actualH = (worldH > 0) ? worldH : frame.rows;
         double frameCenterX = worldX + actualW / 2.0;
         double frameCenterY = worldY + actualH / 2.0;
-        pan_ = QPointF(-frameCenterX, -frameCenterY);
 
         if (!hasInitialZoom_) {
-            zoom_ = (width() * 0.6) / actualW;
+            // First frame: set zoom to fit frame at ~80% window width, then center
+            zoom_ = (width() * 0.8) / actualW;
             zoom_ = std::max(0.05, std::min(2.0, zoom_));
             hasInitialZoom_ = true;
+            pan_ = QPointF(-frameCenterX, -frameCenterY);
+        } else {
+            // Subsequent frames: only re-center when the frame center drifts into
+            // the outer 15% margin — keeps view stable while still auto-following.
+            QPointF sc = worldToScreen(QPointF(frameCenterX, frameCenterY));
+            double marginX = width()  * 0.15;
+            double marginY = height() * 0.15;
+            bool outOfView = sc.x() < marginX || sc.x() > width()  - marginX
+                          || sc.y() < marginY || sc.y() > height() - marginY;
+            if (outOfView) {
+                pan_ = QPointF(-frameCenterX, -frameCenterY);
+            }
         }
     }
 
@@ -628,6 +699,7 @@ void GlTileRenderer::setMinimapVisible(bool visible) {
 
 void GlTileRenderer::setStatus(const wsi::PipelineStatus& status) {
     lastStatus_ = status;
+    blurThreshold_ = status.blurThreshold;
     needsRepaint_ = true;
 }
 
@@ -649,6 +721,126 @@ void GlTileRenderer::clear() {
     zoom_ = 1.0;
     pan_ = QPointF(0, 0);
     needsRepaint_ = true;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// Pixel Ruler Overlay
+// ═══════════════════════════════════════════════════════════════
+
+static double niceRulerInterval(double worldPerPx) {
+    double w = 60.0 * worldPerPx;
+    if (w <= 0) return 100.0;
+    double mag = std::pow(10.0, std::floor(std::log10(w)));
+    double n = w / mag;
+    if (n <= 1.5) return mag;
+    if (n <= 3.5) return 2.0 * mag;
+    if (n <= 7.5) return 5.0 * mag;
+    return 10.0 * mag;
+}
+
+void GlTileRenderer::drawRuler() {
+    static const int R = 20;   // ruler strip thickness (px)
+
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, false);
+
+    const int W = width(), H = height();
+
+    const QColor bg(28, 30, 34, 240);
+    const QColor corner(20, 22, 26, 255);
+    const QColor tickCol(155, 158, 165);
+    const QColor textCol(185, 188, 195);
+    const QColor borderCol(55, 58, 64);
+    const QColor cursorCol(255, 85, 85, 200);
+
+    // Backgrounds
+    p.fillRect(R, 0, W - R, R,  bg);      // horizontal strip
+    p.fillRect(0, R, R, H - R,  bg);      // vertical strip
+    p.fillRect(0, 0, R, R,      corner);  // corner square
+
+    double major   = niceRulerInterval(1.0 / zoom_);
+    double minor   = major / 5.0;
+    double majorPx = major * zoom_;
+
+    QFont font;
+    font.setFamily("Arial");
+    font.setPixelSize(9);
+    p.setFont(font);
+
+    QPointF tlW = screenToWorld(QPointF(R, R));
+    QPointF brW = screenToWorld(QPointF(W, H));
+
+    // ── Horizontal ruler ─────────────────────────────────────────
+    {
+        double start = std::floor(tlW.x() / major) * major;
+        for (double wx = start; wx <= brW.x() + major; wx += major) {
+            double sx = worldToScreen(QPointF(wx, 0)).x();
+            if (sx >= R && sx < W) {
+                p.setPen(QPen(tickCol, 1));
+                p.drawLine(QPointF(sx, R - 8), QPointF(sx, R - 1));
+                if (majorPx >= 30) {
+                    p.setPen(textCol);
+                    QString lbl = (std::abs(wx) >= 10000)
+                        ? QString("%1k").arg(static_cast<int>(wx / 1000))
+                        : QString::number(static_cast<int>(wx));
+                    p.drawText(QRectF(sx - 18, 1, 36, R - 10), Qt::AlignCenter, lbl);
+                }
+            }
+            for (int i = 1; i < 5; ++i) {
+                double msx = worldToScreen(QPointF(wx + i * minor, 0)).x();
+                if (msx >= R && msx < W) {
+                    p.setPen(QPen(tickCol, 1));
+                    p.drawLine(QPointF(msx, R - 4), QPointF(msx, R - 1));
+                }
+            }
+        }
+    }
+
+    // ── Vertical ruler ───────────────────────────────────────────
+    {
+        double start = std::floor(tlW.y() / major) * major;
+        for (double wy = start; wy <= brW.y() + major; wy += major) {
+            double sy = worldToScreen(QPointF(0, wy)).y();
+            if (sy >= R && sy < H) {
+                p.setPen(QPen(tickCol, 1));
+                p.drawLine(QPointF(R - 8, sy), QPointF(R - 1, sy));
+                if (majorPx >= 30) {
+                    p.save();
+                    p.translate(R / 2.0, sy);
+                    p.rotate(-90.0);
+                    p.setPen(textCol);
+                    QString lbl = (std::abs(wy) >= 10000)
+                        ? QString("%1k").arg(static_cast<int>(wy / 1000))
+                        : QString::number(static_cast<int>(wy));
+                    p.drawText(QRectF(-18, -5, 36, 10), Qt::AlignCenter, lbl);
+                    p.restore();
+                }
+            }
+            for (int i = 1; i < 5; ++i) {
+                double msy = worldToScreen(QPointF(0, wy + i * minor)).y();
+                if (msy >= R && msy < H) {
+                    p.setPen(QPen(tickCol, 1));
+                    p.drawLine(QPointF(R - 4, msy), QPointF(R - 1, msy));
+                }
+            }
+        }
+    }
+
+    // ── Cursor marker ────────────────────────────────────────────
+    if (cursorPos_.x() >= R && cursorPos_.y() >= R) {
+        p.setPen(QPen(cursorCol, 1));
+        p.drawLine(QPointF(cursorPos_.x(), 0),   QPointF(cursorPos_.x(), R - 1));
+        p.drawLine(QPointF(0, cursorPos_.y()),   QPointF(R - 1, cursorPos_.y()));
+    }
+
+    // ── Borders ──────────────────────────────────────────────────
+    p.setPen(QPen(borderCol, 1));
+    p.drawLine(R,     R - 1, W, R - 1);   // bottom of H ruler
+    p.drawLine(R - 1, R,     R - 1, H);   // right of V ruler
+    p.drawLine(0,     R - 1, R, R - 1);   // corner bottom
+    p.drawLine(R - 1, 0,     R - 1, R);   // corner right
+
+    p.end();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -725,6 +917,7 @@ void GlTileRenderer::toggleFollowCamera() {
 
 void GlTileRenderer::wheelEvent(QWheelEvent* event) {
     followCamera_ = false;
+    followResumeTimer_->start(); // auto-resume follow after idle
 
     double factor = event->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15;
     double oldZoom = zoom_;
@@ -759,6 +952,7 @@ void GlTileRenderer::mousePressEvent(QMouseEvent* event) {
         lastMousePos_ = event->pos();
         setCursor(Qt::ClosedHandCursor);
         followCamera_ = false;
+        followResumeTimer_->start(); // auto-resume follow after idle
         event->accept();
     }
 }
@@ -772,6 +966,10 @@ void GlTileRenderer::mouseMoveEvent(QMouseEvent* event) {
         event->accept();
     }
 
+    // Track cursor for ruler marker
+    cursorPos_ = event->pos();
+    needsRepaint_ = true;
+
     // Emit world position under cursor
     QPointF worldPos = screenToWorld(event->position());
     emit positionChanged(worldPos);
@@ -781,6 +979,15 @@ void GlTileRenderer::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton) {
         panning_ = false;
         setCursor(Qt::ArrowCursor);
+        event->accept();
+    }
+}
+
+void GlTileRenderer::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        followResumeTimer_->stop();
+        followCamera_ = true;
+        needsRepaint_ = true;
         event->accept();
     }
 }

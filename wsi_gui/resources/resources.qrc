@@ -3,5 +3,6 @@
     <qresource prefix="/">
         <file>placeholder_icon.png</file>
         <file>icons/abtscanner.png</file>
+        <file>icons/abt.png</file>
     </qresource>
 </RCC>

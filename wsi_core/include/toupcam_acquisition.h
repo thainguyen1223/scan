@@ -102,6 +102,10 @@ public:
     // Flush pending frames (call before starting scan to get fresh frames)
     void flushFrames();
 
+    // Returns a monotonically increasing counter — increments once per new frame delivered
+    // by the SDK. Used by the pipeline to detect truly new frames and avoid processing duplicates.
+    uint64_t getFrameCount() const;
+
     // Get camera info string for diagnostics
     std::string getCameraInfoString() const;
 

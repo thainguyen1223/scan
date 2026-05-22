@@ -16,10 +16,12 @@
 
 #include <camera_acquisition.h>
 #include <stitching_canvas.h>
+#include <preprocess.h>
 #include <landingmed_importer.h>
 #include <stage_config.h>
 
 #include <opencv2/imgproc.hpp>
+#include <opencv2/video.hpp>
 
 #include <QMenuBar>
 #include <QToolBar>
@@ -32,6 +34,12 @@
 #include <QCloseEvent>
 #include <QApplication>
 #include <QImage>
+#include <QWidget>
+#include <QHBoxLayout>
+#include <QVBoxLayout>
+#include <QLabel>
+#include <QPixmap>
+#include <QSizePolicy>
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
@@ -84,6 +92,13 @@ MainWindow::MainWindow(QWidget* parent)
     connect(pipeline_.get(), &wsi::StitcherPipeline::errorOccurred,
             this, &MainWindow::onPipelineError,
             Qt::QueuedConnection);
+
+    // Update coordinate label when mouse moves over canvas
+    connect(glRenderer_, &GlTileRenderer::positionChanged, this, [this](QPointF worldPos) {
+        coordLabel_->setText(QString("X: %1  Y: %2 px")
+            .arg(static_cast<int>(worldPos.x()))
+            .arg(static_cast<int>(worldPos.y())));
+    });
 
     // Status timer
     statusTimer_ = new QTimer(this);
@@ -207,6 +222,62 @@ void MainWindow::createToolBars() {
 
     auto* scanAct = mainToolBar->addAction("Scan (F5)", this, &MainWindow::onStartScan);
     scanAct->setToolTip("Start auto-scan (F5)");
+
+    // Spacer to push logo to the right
+    QWidget* spacer = new QWidget();
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    spacer->setAttribute(Qt::WA_TransparentForMouseEvents);
+    mainToolBar->addWidget(spacer);
+
+    // ABT logo badge: [circle ABT] [ABT Scanner / IMAGING SOLUTIONS]
+    QWidget* logoBadge = new QWidget();
+    logoBadge->setObjectName("abtLogoBadge");
+    logoBadge->setStyleSheet("QWidget#abtLogoBadge { background: transparent; border: none; }");
+
+    QHBoxLayout* badgeLayout = new QHBoxLayout(logoBadge);
+    badgeLayout->setContentsMargins(4, 2, 12, 2);
+    badgeLayout->setSpacing(10);
+
+    // Circle icon with "ABT" text
+    QLabel* circleLabel = new QLabel("ABT");
+    circleLabel->setFixedSize(38, 38);
+    circleLabel->setAlignment(Qt::AlignCenter);
+    circleLabel->setStyleSheet(
+        "QLabel {"
+        "  border: 2px solid #1f6feb;"
+        "  border-radius: 19px;"
+        "  color: #e6edf3;"
+        "  font-weight: 700;"
+        "  font-size: 9pt;"
+        "  background-color: #0d1f3c;"
+        "}"
+    );
+    badgeLayout->addWidget(circleLabel);
+
+    // Right side: two lines of text
+    QWidget* textBlock = new QWidget();
+    textBlock->setStyleSheet("background: transparent; border: none;");
+    QVBoxLayout* textLayout = new QVBoxLayout(textBlock);
+    textLayout->setContentsMargins(0, 0, 0, 0);
+    textLayout->setSpacing(1);
+
+    QLabel* titleLabel = new QLabel("ABT Scanner");
+    titleLabel->setStyleSheet(
+        "background: transparent; border: none;"
+        "color: #e6edf3; font-weight: 700; font-size: 10pt;"
+    );
+    textLayout->addWidget(titleLabel);
+
+    QLabel* subLabel = new QLabel("IMAGING SOLUTIONS");
+    subLabel->setStyleSheet(
+        "background: transparent; border: none;"
+        "color: #58a6ff; font-size: 7pt; letter-spacing: 1px;"
+    );
+    textLayout->addWidget(subLabel);
+
+    badgeLayout->addWidget(textBlock);
+
+    mainToolBar->addWidget(logoBadge);
 }
 
 void MainWindow::createDockWidgets() {
@@ -220,6 +291,10 @@ void MainWindow::createDockWidgets() {
     connect(cameraPreview_, &CameraPreview::connected, this, &MainWindow::onCameraConnected);
     connect(cameraPreview_, &CameraPreview::disconnected, this, &MainWindow::onCameraDisconnected);
     connect(cameraPreview_, &CameraPreview::frameCaptured, this, &MainWindow::onFrameCaptured);
+
+    // Forward live frames to GL renderer + compute real-time status when not scanning
+    connect(cameraPreview_, &CameraPreview::frameReady,
+            this, &MainWindow::onPreviewFrame);
 
     // Stage control dock
     stageDock_ = new QDockWidget("Stage Control", this);
@@ -238,6 +313,7 @@ void MainWindow::createDockWidgets() {
     connect(acquisitionPanel_, &AcquisitionPanel::started, this, &MainWindow::onAcquisitionStarted);
     connect(acquisitionPanel_, &AcquisitionPanel::progress, this, &MainWindow::onAcquisitionProgress);
     connect(acquisitionPanel_, &AcquisitionPanel::completed, this, &MainWindow::onAcquisitionCompleted);
+    connect(acquisitionPanel_, &AcquisitionPanel::resetRequested, this, &MainWindow::onAcquisitionReset);
     connect(acquisitionPanel_, &AcquisitionPanel::error, this, &MainWindow::onAcquisitionError);
     connect(acquisitionPanel_, &AcquisitionPanel::previewUpdated, this, &MainWindow::onPreviewUpdated);
     connect(acquisitionPanel_, &AcquisitionPanel::liveFrameUpdated, this, &MainWindow::onLiveFrameUpdated);
@@ -277,6 +353,11 @@ void MainWindow::createStatusBar() {
 
     memoryLabel_ = new QLabel("Tiles: --");
     statusBar()->addPermanentWidget(memoryLabel_);
+
+    coordLabel_ = new QLabel("X: -- Y: -- px");
+    coordLabel_->setMinimumWidth(160);
+    coordLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    statusBar()->addPermanentWidget(coordLabel_);
 }
 
 void MainWindow::loadSettings() {
@@ -507,6 +588,8 @@ void MainWindow::onAbout() {
 void MainWindow::onCameraConnected() {
     statusLabel_->setText("Camera connected");
     acquisitionPanel_->setEnabled(true);
+    // Start button enabled once pipeline emits its first status update
+    acquisitionPanel_->setStartEnabled(false);
 
     // Update tile size based on camera resolution
     auto format = camera_->getCurrentFormat();
@@ -514,11 +597,27 @@ void MainWindow::onCameraConnected() {
         scanningCanvas_->setTileSize(format.width, format.height);
         glRenderer_->setTileSize(format.width, format.height);
     }
+
+    // Switch to GL renderer immediately for live preview
+    centralStack_->setCurrentIndex(2);
+    glRenderer_->setFollowCamera(true);
+
+    // Start pipeline in preview-only mode (no tile insertion)
+    if (pipeline_ && camera_->isOpen()) {
+        wsi::PipelineConfig cfg = acquisitionPanel_->toPipelineConfig();
+        if (calibration_.isValid()) cfg.enableFlatField = true;
+        pipeline_->setConfig(cfg);
+        pipeline_->setStitchingEnabled(false);
+        pipeline_->start(camera_.get());
+    }
 }
 
 void MainWindow::onCameraDisconnected() {
     statusLabel_->setText("Camera disconnected");
     acquisitionPanel_->setEnabled(false);
+    previewPrevGray_ = cv::Mat();
+    previewHann_ = cv::Mat();
+    previewFovROI_ = cv::Rect();
 
     // Stop pipeline if running
     if (pipeline_ && pipeline_->isRunning()) {
@@ -530,6 +629,11 @@ void MainWindow::onFrameCaptured() {
     // Update FPS display
     double fps = camera_->getActualFps();
     fpsLabel_->setText(QString("FPS: %1").arg(fps, 0, 'f', 1));
+
+    // Enable Start Scanning once the live preview (and blur scope) has actual data
+    if (!isAcquiring_ && !acquisitionPanel_->isStartEnabled()) {
+        acquisitionPanel_->setStartEnabled(true);
+    }
 }
 
 void MainWindow::onAcquisitionStarted() {
@@ -537,30 +641,23 @@ void MainWindow::onAcquisitionStarted() {
     progressBar_->setVisible(false);
     statusLabel_->setText("Scanning... Move the stage slowly");
 
-    // Switch to OpenGL renderer
     centralStack_->setCurrentIndex(2);
-    glRenderer_->clear();
     glRenderer_->setFollowCamera(true);
 
-    // Start pipeline instead of legacy StitchWorker
-    if (pipeline_ && camera_->isOpen()) {
-        // Apply calibration to pipeline
-        if (calibration_.isValid()) {
-            pipeline_->setFlatFieldCalibration(calibration_);
-        }
+    // Just enable tile insertion — pipeline is already running from camera connect.
+    // No canvas clear and no reset so the transition is seamless.
+    if (pipeline_) {
+        wsi::PipelineConfig cfg = acquisitionPanel_->toPipelineConfig();
+        if (calibration_.isValid()) cfg.enableFlatField = true;
+        pipeline_->setConfig(cfg);
 
-        // Sync GUI settings → PipelineConfig so the pipeline uses the
-        // same thresholds the user sees in AcquisitionPanel spinboxes.
-        {
-            wsi::PipelineConfig cfg = acquisitionPanel_->toPipelineConfig();
-            // Preserve calibration flag set above
-            if (calibration_.isValid()) cfg.enableFlatField = true;
-            pipeline_->setConfig(cfg);
+        if (!pipeline_->isRunning() && camera_->isOpen()) {
+            // Fallback: pipeline not running (e.g. camera reconnected) — start it
+            pipeline_->setStitchingEnabled(true);
+            pipeline_->start(camera_.get());
+        } else {
+            pipeline_->setStitchingEnabled(true);
         }
-
-        // Reset and start
-        pipeline_->resetSession();
-        pipeline_->start(camera_.get());
     }
 }
 
@@ -572,12 +669,35 @@ void MainWindow::onAcquisitionProgress(int current, int total) {
 void MainWindow::onAcquisitionCompleted() {
     isAcquiring_ = false;
     progressBar_->setVisible(false);
-    statusLabel_->setText("Scanning stopped");
+    statusLabel_->setText("Scanning stopped - live preview active");
 
-    // Stop pipeline
+    // Disable tile insertion — pipeline keeps running for live preview
     if (pipeline_ && pipeline_->isRunning()) {
-        pipeline_->stop();
+        pipeline_->setStitchingEnabled(false);
     }
+
+    // Keep view fixed on stitched tiles; live overlay continues at lastScanPos_
+    glRenderer_->setFollowCamera(false);
+}
+
+void MainWindow::onAcquisitionReset() {
+    // Clear the canvas and restart pipeline in preview-only mode.
+    // Called when user clicks the Reset button (only available when not scanning).
+    isAcquiring_ = false;
+    glRenderer_->clear();
+    lastScanPos_ = {0, 0};
+    glRenderer_->setFollowCamera(true);
+
+    if (pipeline_ && camera_->isOpen()) {
+        wsi::PipelineConfig cfg = acquisitionPanel_->toPipelineConfig();
+        if (calibration_.isValid()) cfg.enableFlatField = true;
+        pipeline_->setConfig(cfg);
+        pipeline_->setStitchingEnabled(false);
+        pipeline_->resetSession();          // Clears pyramid and tracking state
+        pipeline_->start(camera_.get());    // Restart in preview mode
+    }
+
+    statusLabel_->setText("Reset complete - ready to scan");
 }
 
 void MainWindow::onPreviewUpdated(const QImage& preview) {
@@ -606,32 +726,75 @@ void MainWindow::onBackgroundUpdated(const QImage& background, double originX, d
 void MainWindow::onPipelineStatusUpdated(wsi::PipelineStatus status) {
     glRenderer_->setStatus(status);
 
-    // Update acquisition panel with pipeline status
+    // Track last scan position so live overlay stays near tiles after Stop
+    lastScanPos_ = status.position;
+
+    // Update acquisition panel with pipeline status (blur, movement, confidence)
     acquisitionPanel_->updatePipelineStatus(status);
 
-    // Update status bar with pipeline info
+    // Enable Start Scanning once pipeline is live (proves camera is streaming)
+    if (!isAcquiring_ && !acquisitionPanel_->isStartEnabled()) {
+        acquisitionPanel_->setStartEnabled(true);
+    }
+
+    // Update status bar
     fpsLabel_->setText(QString("Cap: %1 | Stitch: %2 fps | %3ms")
         .arg(status.captureFps, 0, 'f', 1)
         .arg(status.stitchFps, 0, 'f', 1)
         .arg(status.lastProcessTimeMs, 0, 'f', 1));
 
-    if (!status.tracking) {
-        statusLabel_->setText("Tracking lost - move slowly or return to scanned area");
-    } else if (status.tileCount > 0) {
-        statusLabel_->setText(QString("Scanning: %1 tiles | Pos: (%2, %3)")
-            .arg(status.tileCount)
-            .arg(status.position.x, 0, 'f', 0)
-            .arg(status.position.y, 0, 'f', 0));
+    if (isAcquiring_) {
+        if (!status.tracking) {
+            statusLabel_->setText("Tracking lost - move slowly or return to scanned area");
+        } else if (status.tileCount > 0) {
+            statusLabel_->setText(QString("Scanning: %1 tiles | Pos: (%2, %3)")
+                .arg(status.tileCount)
+                .arg(status.position.x, 0, 'f', 0)
+                .arg(status.position.y, 0, 'f', 0));
+        }
     }
 }
 
-void MainWindow::onPipelineLiveFrame(cv::Mat frame, double worldX, double worldY, double worldW, double worldH) {
-    // Forward to GL renderer (runs in GUI thread via QueuedConnection)
-    glRenderer_->setLiveFrame(frame, worldX, worldY, worldW, worldH);
+void MainWindow::onPipelineLiveFrame(cv::Mat frame, double worldX, double worldY, double worldW, double worldH, double blurScore) {
+    glRenderer_->setLiveFrame(frame, worldX, worldY, worldW, worldH, blurScore);
+
+    // Sync pipeline's detected FOV ROI to camera preview so both crop identically
+    if (pipeline_ && cameraPreview_) {
+        cv::Rect roi = pipeline_->getFovROI();
+        if (!roi.empty()) cameraPreview_->setFovROI(roi);
+    }
 }
 
 void MainWindow::onPipelineError(QString message) {
     statusLabel_->setText("Pipeline error: " + message);
+}
+
+void MainWindow::onPreviewFrame(cv::Mat frame, double worldW, double worldH, double blurScore) {
+    // Pipeline handles live frame and status when running — skip the CameraPreview path
+    if (pipeline_ && pipeline_->isRunning()) return;
+
+    // Frame already has green FOV overlay from CameraPreview — send directly to canvas
+    glRenderer_->setLiveFrame(frame, lastScanPos_.x, lastScanPos_.y, worldW, worldH, blurScore);
+
+    // Phase correlation on 256x256 grayscale for live movement + confidence
+    cv::Mat gray, scaled;
+    cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
+    cv::resize(gray, scaled, cv::Size(256, 256));
+
+    double movement = 0.0, confidence = 0.0;
+    if (!previewPrevGray_.empty()) {
+        if (previewHann_.empty())
+            cv::createHanningWindow(previewHann_, scaled.size(), CV_64F);
+        cv::Mat f1, f2;
+        scaled.convertTo(f1, CV_64F);
+        previewPrevGray_.convertTo(f2, CV_64F);
+        cv::Point2d offset = cv::phaseCorrelate(f2, f1, previewHann_, &confidence);
+        double pxScale = static_cast<double>(frame.cols) / 256.0;
+        movement = std::sqrt(offset.x * offset.x + offset.y * offset.y) * pxScale;
+    }
+    previewPrevGray_ = scaled;
+
+    acquisitionPanel_->updatePreviewStatus(blurScore, movement, confidence);
 }
 
 // ─── Legacy Slots ───────────────────────────────────────────────

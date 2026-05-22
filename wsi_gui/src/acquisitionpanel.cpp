@@ -165,7 +165,7 @@ AcquisitionPanel::AcquisitionPanel(wsi::CameraAcquisition* camera, wsi::Stitchin
 {
     // Create ManualStitcher with ToupView-like config for smooth real-time scanning
     wsi::ManualStitcherConfig config;
-    config.blurThreshold = 25.0;         // Lower threshold - more forgiving
+    config.blurThreshold = 60.0;         // Reject motion-blurred frames
     config.minMovement = 50.0;           // Higher movement = less overlap = faster stitching
     config.maxMovement = 500.0;          // Limit max movement for stable matching
     config.featureMinMatches = 8;        // Require more matches for stable alignment
@@ -197,8 +197,8 @@ void AcquisitionPanel::setupUI() {
 
     blurThreshold_ = new QDoubleSpinBox();
     blurThreshold_->setRange(5.0, 500.0);
-    blurThreshold_->setValue(25.0);
-    blurThreshold_->setToolTip("Blur detection threshold (lower = more forgiving)");
+    blurThreshold_->setValue(60.0); // Reject motion-blurred frames — higher = stricter
+    blurThreshold_->setToolTip("Blur detection threshold (higher = stricter)");
     settingsLayout->addRow("Blur Threshold:", blurThreshold_);
 
     minMovement_ = new QDoubleSpinBox();
@@ -209,10 +209,10 @@ void AcquisitionPanel::setupUI() {
     settingsLayout->addRow("Min Movement:", minMovement_);
 
     maxMovement_ = new QDoubleSpinBox();
-    maxMovement_->setRange(100.0, 2000.0);
-    maxMovement_->setValue(800.0);
+    maxMovement_->setRange(100.0, 3000.0); // Nới lỏng trần chặn lia kính
+    maxMovement_->setValue(1200.0); // Cho phép vẩy tay lia xa và nhanh hơn
     maxMovement_->setSuffix(" px");
-    maxMovement_->setToolTip("Maximum movement per frame (800px for natural hand scanning)");
+    maxMovement_->setToolTip("Maximum movement per frame (for natural hand scanning)");
     settingsLayout->addRow("Max Movement:", maxMovement_);
 
     minMatches_ = new QSpinBox();
@@ -303,7 +303,7 @@ void AcquisitionPanel::setupUI() {
     auto* statusLayout = new QFormLayout(statusGroup);
 
     statusLabel_ = new QLabel("Ready - Click Start to begin scanning");
-    statusLabel_->setStyleSheet("QLabel { font-weight: bold; }");
+    statusLabel_->setStyleSheet("QLabel { font-weight: bold; color: #c9d1d9; }");
     statusLabel_->setWordWrap(true);
     statusLayout->addRow("Status:", statusLabel_);
 
@@ -327,10 +327,49 @@ void AcquisitionPanel::setupUI() {
 
     layout->addStretch();
 
+    // Start button disabled until camera preview is live (blur scope shows data)
+    startBtn_->setEnabled(false);
+    updateStatusDisplay("Connect camera to begin", "#808080");
+
     // Connections
     connect(startBtn_, &QPushButton::clicked, this, &AcquisitionPanel::startScanning);
     connect(stopBtn_, &QPushButton::clicked, this, &AcquisitionPanel::stopScanning);
     connect(resetBtn_, &QPushButton::clicked, this, &AcquisitionPanel::resetCanvas);
+}
+
+void AcquisitionPanel::setStartEnabled(bool enabled) {
+    startBtn_->setEnabled(enabled);
+    if (enabled && !isRunning_) {
+        updateStatusDisplay("Preview live - Click Start to begin scanning", "#c9d1d9");
+    } else if (!enabled) {
+        updateStatusDisplay("Waiting for camera preview...", "#808080");
+    }
+}
+
+bool AcquisitionPanel::isStartEnabled() const {
+    return startBtn_->isEnabled();
+}
+
+void AcquisitionPanel::updatePreviewStatus(double blurScore, double movement, double confidence) {
+    if (isRunning_) return;  // Pipeline handles its own updates during scanning
+
+    double thresh = blurThreshold_->value();
+
+    QString blurText = QString::number(blurScore, 'f', 1);
+    if (blurScore < thresh) {
+        blurLabel_->setStyleSheet("QLabel { color: #c07070; }");
+        blurText += " (blurry)";
+    } else {
+        blurLabel_->setStyleSheet("QLabel { color: #80a880; }");
+    }
+    blurLabel_->setText(blurText);
+
+    movementLabel_->setText(QString::number(movement, 'f', 1) + " px");
+    movementLabel_->setStyleSheet("QLabel { color: #80a880; }");
+
+    matchesLabel_->setText(QString("conf: %1").arg(confidence, 0, 'f', 2));
+    matchesLabel_->setStyleSheet(confidence > 0.15
+        ? "QLabel { color: #80a880; }" : "QLabel { color: #c07070; }");
 }
 
 void AcquisitionPanel::updateConfig() {
@@ -430,6 +469,7 @@ void AcquisitionPanel::resetCanvas() {
     movementLabel_->setText("--");
     matchesLabel_->setText("--");
     updateStatusDisplay("Reset - Ready to scan", "#b0b0b0");
+    emit resetRequested();
 }
 
 void AcquisitionPanel::onStitchResult(bool captured, bool tooBlurry, bool notEnoughMove,
@@ -518,8 +558,9 @@ wsi::PipelineConfig AcquisitionPanel::toPipelineConfig() const {
     cfg.brightness  = static_cast<double>(brightnessSlider_->value());
     cfg.contrast    = static_cast<double>(contrastSlider_->value());
     cfg.saturation  = static_cast<double>(saturationSlider_->value());
-    // All other settings (phase correlator, FOV crop, keyframes, etc.)
-    // use the optimized defaults from PipelineConfig struct
+    // Tắt exposure compensation: reference lấy từ frame đầu tiên nên khi
+    // camera di chuyển qua vùng sáng/tối khác nhau sẽ tạo ra patchwork
+    cfg.enableExposureCompensation = false;
     return cfg;
 }
 

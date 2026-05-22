@@ -118,6 +118,10 @@ public:
     bool setGain(double value, bool autoMode = false);
     bool setFocus(double value, bool autoMode = false);
 
+    // One-shot auto white balance: uses ToupCam hardware AWB if available,
+    // falls back to DirectShow CAP_PROP_AUTO_WB toggle
+    bool triggerAutoWhiteBalance();
+
     // Get current format
     CameraFormat getCurrentFormat() const;
 
@@ -133,6 +137,10 @@ public:
 
     // Flush pending frames (useful before starting a scan to get fresh frames)
     void flushFrames();
+
+    // Monotonically increasing counter: increments once per new frame from camera.
+    // Returns 0 for non-ToupCam backends (no dedup needed — DirectShow blocks on new frames).
+    uint64_t getFrameCount() const;
 
     // Retrieve the most recent frame (used for preview)
     cv::Mat getCurrentFrame();

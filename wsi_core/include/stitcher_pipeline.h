@@ -23,15 +23,15 @@ class CameraAcquisition;
 // ─── Configuration ──────────────────────────────────────────────
 struct PipelineConfig {
     // Blur detection
-    double blurThreshold = 25.0;        // Laplacian variance (lower = more forgiving)
+    double blurThreshold = 60.0;        // Laplacian variance (lower = more forgiving)
 
     // Movement thresholds (in full-res pixels)
     double minMovement = 40.0;          // Wider spacing = less frequent tile inserts = faster
-    double maxMovement = 800.0;
+    double maxMovement = 2500.0;
 
     // Phase correlator — center-crop approach, full-res pixels
-    int phaseProcessingWidth = 256;
-    int phaseProcessingHeight = 256;
+    int phaseProcessingWidth = 512;
+    int phaseProcessingHeight = 512;
     double phaseConfidenceThreshold = 0.12;  // Lower threshold for circular FOV
 
     // Keyframe / relocalization
@@ -58,13 +58,14 @@ struct PipelineConfig {
     // Removes dead black bands but keeps the full circular content.
     bool enableFOVCrop = true;
     int fovBrightnessThreshold = 25;
-    int fovMarginPixels = 3;            // Tighter margin for more usable area
+    int fovMarginPixels  = 80;          // Inset margin (all 4 sides)
+    int fovMarginPixelsX = 250;         // Extra inset for left + right sides only
 
     // Flat-field calibration (external - caller supplies FlatFieldCalibration)
     bool enableFlatField = false;
 
     // Capture thread timing
-    int captureIntervalMs = 0;          // 0 = as fast as camera allows
+    int captureIntervalMs = 16;         // ~60fps cap — avoids capturing mid-move blur frames
 
     // Scan sharpening (unsharp mask applied to tiles before insertion)
     bool enableScanSharpening = true;   // Dramatically improves tile crispness
@@ -93,6 +94,7 @@ struct PipelineStatus {
 
     // Frame status
     double blurScore = 0.0;
+    double blurThreshold = 25.0;
     double movement = 0.0;
     double phaseConfidence = 0.0;
 
@@ -132,6 +134,12 @@ public:
     void stop();
     bool isRunning() const { return running_.load(std::memory_order_acquire); }
 
+    // ── Stitching control ───────────────────────────────────────
+    // When false: pipeline runs (FOV crop, live frame, status) but does NOT insert tiles.
+    // Use false for live-preview mode, true for actual scanning.
+    void setStitchingEnabled(bool enabled) { stitchingEnabled_.store(enabled, std::memory_order_release); }
+    bool isStitchingEnabled() const { return stitchingEnabled_.load(std::memory_order_acquire); }
+
     // ── Configuration ───────────────────────────────────────────
     void setConfig(const PipelineConfig& cfg);
     PipelineConfig getConfig() const;
@@ -144,6 +152,7 @@ public:
     cv::Point2d currentPosition() const;
     int tileCount() const;
     PipelineStatus lastStatus() const;
+    cv::Rect getFovROI() const { return fovROI_; }  // best-effort read (no lock needed — set once, never shrinks)
 
     // ── Session management ──────────────────────────────────────
     void resetSession();
@@ -158,7 +167,7 @@ signals:
 
     // Live camera frame + estimated world position (for live overlay)
     // worldW/worldH = actual frame dimensions in world space (may differ from display frame)
-    void liveFrameReady(cv::Mat frame, double worldX, double worldY, double worldW, double worldH);
+    void liveFrameReady(cv::Mat frame, double worldX, double worldY, double worldW, double worldH, double blurScore);
 
     // Error reporting
     void errorOccurred(QString message);
@@ -201,6 +210,8 @@ private:
         cv::Mat image;          // Grayscale, processing size
         cv::Point2d position;
         int tileIndex = 0;
+        std::vector<cv::KeyPoint> keypoints; // ORB keypoints for reliable relocalization
+        cv::Mat descriptors;                 // ORB descriptors for reliable relocalization
     };
     void storeKeyframe(const cv::Mat& frame, const cv::Point2d& position);
     bool tryRelocalize(const cv::Mat& frame, cv::Point2d& newPosition);
@@ -229,6 +240,7 @@ private:
     std::thread stitcherThread_;
     std::atomic<bool> running_{false};
     std::atomic<bool> stopRequested_{false};
+    std::atomic<bool> stitchingEnabled_{false};
 
     // Stitcher state (accessed only from stitcher thread)
     cv::Mat lastFrame_;                             // Previous frame (grayscale)
@@ -248,6 +260,11 @@ private:
     std::vector<Keyframe> keyframes_;
     bool trackingLost_ = false;
     int consecutiveFailures_ = 0;
+
+    // Relocalization confirmation guard — suppress tile insertion for N frames
+    // after a successful relocalization to avoid misaligned tiles from low-overlap matches
+    int postRelocGuardFrames_ = 0;
+    static constexpr int kPostRelocGuardFrames = 3;
 
     // Exposure compensation (per-channel)
     double referenceBrightness_ = -1.0;

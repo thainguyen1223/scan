@@ -454,7 +454,7 @@ bool FlatFieldCalibration::load(const std::string& path) {
 
 // ==================== Circular FOV Cropping ====================
 
-cv::Rect detectCircularFOV(const cv::Mat& frame, int brightnessThreshold, int marginPixels) {
+cv::Rect detectCircularFOV(const cv::Mat& frame, int brightnessThreshold, int marginPixels, int marginPixelsX) {
     if (frame.empty()) return cv::Rect();
 
     // Convert to grayscale
@@ -465,67 +465,98 @@ cv::Rect detectCircularFOV(const cv::Mat& frame, int brightnessThreshold, int ma
         gray = frame;
     }
 
-    // Threshold to find non-black (bright) regions
-    cv::Mat mask;
-    cv::threshold(gray, mask, brightnessThreshold, 255, cv::THRESH_BINARY);
+    // Sample the four corner patches (5% of frame each) using MEAN brightness.
+    // Corners are always outside the circular FOV — they represent the dark ring.
+    int pw = std::max(4, frame.cols / 20);
+    int ph = std::max(4, frame.rows / 20);
+    double cm = (cv::mean(gray(cv::Rect(0,              0,              pw, ph)))[0] +
+                 cv::mean(gray(cv::Rect(frame.cols-pw,  0,              pw, ph)))[0] +
+                 cv::mean(gray(cv::Rect(0,              frame.rows-ph,  pw, ph)))[0] +
+                 cv::mean(gray(cv::Rect(frame.cols-pw,  frame.rows-ph,  pw, ph)))[0]) / 4.0;
 
-    // Morphological operations to clean up noise
+    // If all corners are bright (≥200), the image is uniformly lit with no
+    // visible circular aperture — skip detection entirely.
+    if (cm >= 200.0) return cv::Rect();
+
+    // Adaptive threshold: 30% of the way from corner darkness to full white.
+    // This cleanly separates the dark border from the bright FOV area.
+    int adaptiveThresh = std::max(brightnessThreshold,
+                                  static_cast<int>(cm + 0.30 * (255.0 - cm)));
+    adaptiveThresh = std::min(adaptiveThresh, 220);
+
+    // Threshold: bright FOV → white, dark border → black
+    cv::Mat mask;
+    cv::threshold(gray, mask, adaptiveThresh, 255, cv::THRESH_BINARY);
+
+    // Morphological cleanup: fill gaps and remove noise
     cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(7, 7));
     cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, kernel);
     cv::morphologyEx(mask, mask, cv::MORPH_OPEN, kernel);
 
-    // Find contours
+    // Find contours of bright (FOV) regions
     std::vector<std::vector<cv::Point>> contours;
     cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-
     if (contours.empty()) return cv::Rect();
 
-    // Find the largest contour (the circular FOV)
+    // Find the largest contour — that is the circular FOV
     double maxArea = 0;
     int maxIdx = -1;
     for (int i = 0; i < static_cast<int>(contours.size()); i++) {
         double area = cv::contourArea(contours[i]);
-        if (area > maxArea) {
-            maxArea = area;
-            maxIdx = i;
-        }
+        if (area > maxArea) { maxArea = area; maxIdx = i; }
     }
-
     if (maxIdx < 0) return cv::Rect();
 
-    // The FOV should be a significant portion of the frame (at least 10%)
-    double frameArea = frame.cols * frame.rows;
+    // Must be at least 10% of the frame area
+    double frameArea = static_cast<double>(frame.cols) * frame.rows;
     if (maxArea < frameArea * 0.10) return cv::Rect();
 
-    // Find the minimum enclosing circle of the FOV contour
+    // Fit the minimum enclosing circle to the detected FOV contour.
+    // Then compute the INSCRIBED RECTANGLE inside that circle (largest rect
+    // whose 4 corners lie on the circle).  This guarantees zero dark corners
+    // in the output — the bounding-rect approach left dark areas because the
+    // 4 corners of the bounding square are OUTSIDE the circle (at distance R√2).
     cv::Point2f center;
     float radius;
     cv::minEnclosingCircle(contours[maxIdx], center, radius);
 
-    // Use the BOUNDING RECTANGLE of the circle.
-    // This keeps 100% of the circular FOV content (no content lost).
-    // The feather-blended tile insertion and the phase correlator's
-    // THRESH_TOZERO handle the small black corner pixels gracefully.
-    int cx = static_cast<int>(center.x);
-    int cy = static_cast<int>(center.y);
-    int halfR = static_cast<int>(radius);
+    // Sanity: reject if detected circle is implausibly small
+    if (radius < 50.0f) return cv::Rect();
 
-    cv::Rect roi(cx - halfR + marginPixels, cy - halfR + marginPixels,
-                 2 * halfR - 2 * marginPixels, 2 * halfR - 2 * marginPixels);
+    // Reject if the circle fills essentially the full frame in both axes
+    // (= uniformly bright image misidentified as having a circular aperture)
+    if (center.x + radius >= frame.cols - 4 && center.x - radius <= 4 &&
+        center.y + radius >= frame.rows - 4 && center.y - radius <= 4) {
+        return cv::Rect();
+    }
 
+    // Inscribed rectangle formula: for a circle of radius R and frame aspect
+    // ratio a = W/H, the largest inscribed rect preserving that ratio is:
+    //   w = 2R·a / √(1+a²),   h = 2R / √(1+a²)
+    // This ensures each corner is exactly on the circle boundary.
+    float a = static_cast<float>(frame.cols) / static_cast<float>(frame.rows);
+    float denom = std::sqrt(1.0f + a * a);
+    float rw = radius * a / denom;   // half-width
+    float rh = radius       / denom; // half-height
+
+    int x = static_cast<int>(center.x - rw) + marginPixels;
+    int y = static_cast<int>(center.y - rh) + marginPixels;
+    int w = static_cast<int>(2.0f * rw)     - 2 * marginPixels;
+    int h = static_cast<int>(2.0f * rh)     - 2 * marginPixels;
+    // extra horizontal crop (left + right), controlled separately
+    x += marginPixelsX;
+    w -= 2 * marginPixelsX;
+
+    cv::Rect inscribed(x, y, w, h);
     // Clamp to frame bounds
-    roi.x = std::max(0, roi.x);
-    roi.y = std::max(0, roi.y);
-    roi.width = std::min(frame.cols - roi.x, roi.width);
-    roi.height = std::min(frame.rows - roi.y, roi.height);
+    inscribed &= cv::Rect(0, 0, frame.cols, frame.rows);
 
-    // Sanity check: ROI must be reasonable size
-    if (roi.width < 100 || roi.height < 100) return cv::Rect();
+    if (inscribed.width < 100 || inscribed.height < 100) return cv::Rect();
 
-    return roi;
+    return inscribed;
 }
 
-cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThreshold, int marginPixels) {
+cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThreshold, int marginPixels, int marginPixelsX) {
     if (frame.empty()) return frame;
 
     // Fast path: use cached ROI if available and valid for this frame size
@@ -533,17 +564,36 @@ cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThres
         cachedROI.x >= 0 && cachedROI.y >= 0 &&
         cachedROI.x + cachedROI.width <= frame.cols &&
         cachedROI.y + cachedROI.height <= frame.rows) {
-        return frame(cachedROI);  // lightweight view — no clone needed
+        return frame(cachedROI);
     }
 
-    // Detect FOV
-    cachedROI = detectCircularFOV(frame, brightnessThreshold, marginPixels);
+    // Try contour-based detection first
+    cachedROI = detectCircularFOV(frame, brightnessThreshold, marginPixels, marginPixelsX);
 
     if (cachedROI.empty()) {
-        return frame;  // No cropping needed
+        // Geometric fallback: inscribed rectangle based on sensor geometry
+        float cx = frame.cols / 2.0f;
+        float cy = frame.rows / 2.0f;
+        float radius = std::min(frame.cols, frame.rows) / 2.0f;
+        float a = static_cast<float>(frame.cols) / static_cast<float>(frame.rows);
+        float denom = std::sqrt(1.0f + a * a);
+        float rw = radius * a / denom;
+        float rh = radius       / denom;
+
+        int x = static_cast<int>(cx - rw) + marginPixels + marginPixelsX;
+        int y = static_cast<int>(cy - rh) + marginPixels;
+        int w = static_cast<int>(2.0f * rw) - 2 * (marginPixels + marginPixelsX);
+        int h = static_cast<int>(2.0f * rh) - 2 * marginPixels;
+
+        cachedROI = cv::Rect(x, y, w, h) & cv::Rect(0, 0, frame.cols, frame.rows);
+
+        if (cachedROI.width < 100 || cachedROI.height < 100)
+            cachedROI = cv::Rect();
     }
 
-    return frame(cachedROI);  // lightweight view — caller never modifies in-place
+    if (cachedROI.empty()) return frame;
+
+    return frame(cachedROI);
 }
 
 cv::Mat generateCircularFOVMask(cv::Size frameSize, int /*softBorder*/) {

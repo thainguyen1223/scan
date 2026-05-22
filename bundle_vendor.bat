@@ -5,10 +5,10 @@ echo ========================================
 echo.
 
 :: Source paths - Edit these to match your installation
-set QT_BIN=C:\Qt\6.10.2\msvc2022_64\bin
-set QT_PLUGINS=C:\Qt\6.10.2\msvc2022_64\plugins
-set OPENCV_BIN=C:\Users\Admin\Downloads\opencv\build\x64\vc16\bin
-set VCPKG_BIN=C:\Users\Admin\Downloads\vcpkg\installed\x64-windows\bin
+set QT_BIN=C:\Newfolder\congty\6.10.3\msvc2022_64\bin
+set QT_PLUGINS=C:\Newfolder\congty\6.10.3\msvc2022_64\plugins
+set OPENCV_BIN=C:\Newfolder\congty\opencv\build\x64\vc16\bin
+set VCPKG_BIN=C:\Newfolder\congty\vcpkg\installed\x64-windows\bin
 
 :: Vendor paths
 set VENDOR_QT=%~dp0vendor\qt6

@@ -7,18 +7,23 @@ echo ========================================
 echo.
 
 :: Load environment from setup_env.bat
-set QT6_PATH=C:\Qt\6.10.2\msvc2022_64
-set OPENCV_PATH=C:\Users\Admin\Downloads\opencv\build
-set VCPKG_PATH=C:\Users\Admin\Downloads\vcpkg
+set QT6_PATH=C:\Newfolder\congty\6.10.3\msvc2022_64
+set OPENCV_PATH=C:\Newfolder\congty\opencv\build
+set VCPKG_PATH=C:\Newfolder\congty\vcpkg
 
 set Qt6_DIR=%QT6_PATH%\lib\cmake\Qt6
 set OpenCV_DIR=%OPENCV_PATH%
 
-:: Check for CMake
-where cmake >nul 2>&1
-if %errorlevel% neq 0 (
-    echo ERROR: CMake not found. Please install CMake and add to PATH.
-    exit /b 1
+:: Check for CMake (try local install first, then PATH)
+set CMAKE_EXE=cmake
+if exist "C:\Newfolder\congty\Tools\CMake_64\bin\cmake.exe" (
+    set CMAKE_EXE=C:\Newfolder\congty\Tools\CMake_64\bin\cmake.exe
+) else (
+    where cmake >nul 2>&1
+    if %errorlevel% neq 0 (
+        echo ERROR: CMake not found. Please install CMake and add to PATH.
+        exit /b 1
+    )
 )
 
 :: Check for Visual Studio
@@ -47,7 +52,7 @@ echo   Qt6_DIR: %Qt6_DIR%
 echo   OpenCV_DIR: %OpenCV_DIR%
 echo.
 
-cmake .. -G %GENERATOR% -A x64 ^
+"%CMAKE_EXE%" .. -G %GENERATOR% -A x64 ^
     -DCMAKE_BUILD_TYPE=Release ^
     -DCMAKE_PREFIX_PATH="%QT6_PATH%;%OPENCV_PATH%" ^
     -DQt6_DIR="%Qt6_DIR%" ^
@@ -55,7 +60,7 @@ cmake .. -G %GENERATOR% -A x64 ^
     -DCMAKE_TOOLCHAIN_FILE="%VCPKG_PATH%\scripts\buildsystems\vcpkg.cmake" ^
     -DBUILD_GUI=ON ^
     -DBUILD_SERVER=ON ^
-    -DBUILD_TESTS=ON
+    -DBUILD_TESTS=OFF
 
 if %errorlevel% neq 0 (
     echo.
@@ -74,7 +79,7 @@ if %errorlevel% neq 0 (
 echo.
 echo Building ABT Scanner...
 echo.
-cmake --build . --config Release --parallel
+"%CMAKE_EXE%" --build . --config Release --parallel
 
 if %errorlevel% neq 0 (
     echo.

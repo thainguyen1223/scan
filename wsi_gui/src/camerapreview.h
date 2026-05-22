@@ -10,6 +10,8 @@
 #include <opencv2/opencv.hpp>
 #include <vector>
 #include <camera_acquisition.h>  // For CameraDevice struct
+#include <preprocess.h>
+#include "histogram_widget.h"
 
 namespace wsi {
     class CameraAcquisition;
@@ -26,11 +28,16 @@ signals:
     void connected();
     void disconnected();
     void frameCaptured();
+    // Emits display frame (BGR) + native camera resolution + blur score for live canvas overlay
+    void frameReady(cv::Mat frame, double worldW, double worldH, double blurScore);
 
 public slots:
     void connectCamera();
     void disconnectCamera();
     void captureFrame();
+
+    // Called by MainWindow to sync pipeline's detected FOV crop to this preview
+    void setFovROI(const cv::Rect& roi) { if (!roi.empty()) fovROI_ = roi; }
 
 private slots:
     void onRefreshDevices();
@@ -39,6 +46,7 @@ private slots:
     void onHighFpsToggled(bool enabled);
     void updatePreview();
     void onDeviceEnumerationFinished();
+    void onEnhanceRampTick();
 
 private:
     void setupUI();
@@ -59,9 +67,19 @@ private:
     QLabel* statusLabel_;
     QLabel* fpsLabel_;       // Show real-time FPS
     QLabel* usbWarningLabel_; // USB 2.0 warning
+    HistogramWidget* histogram_;
+    QPushButton* autoWbBtn_;
+    QPushButton* resetWbBtn_;
 
     // Preview timer
     QTimer* previewTimer_;
+
+    // Enhance ramp: every 50ms tick, both brightness & sharpness step toward target
+    QTimer* enhanceRampTimer_ = nullptr;
+    int     enhanceStep_      = 0;
+    static constexpr int kEnhanceSteps = 40; // 40 × 50ms = 2 s
+    double brightnessTarget_  = 1.0;
+    double sharpenTarget_     = 0.0;
 
     // Async device enumeration
     QFutureWatcher<std::vector<wsi::CameraDevice>>* deviceWatcher_ = nullptr;
@@ -69,4 +87,20 @@ private:
 
     bool isConnected_ = false;
     bool isEnumerating_ = false;
+
+    // Cached circular FOV bounding rect (detected once, reused for speed)
+    // Also set externally via setFovROI() from MainWindow when pipeline detects it.
+    cv::Rect fovROI_;
+
+    // Last raw frame (for software AWB calculation)
+    cv::Mat lastFrame_;
+
+    // Software white balance gains (default 1.0 = no correction)
+    double wbGainR_ = 1.0;
+    double wbGainG_ = 1.0;
+    double wbGainB_ = 1.0;
+
+    // Currently applied enhance values (ramped gradually toward targets)
+    double brightnessScale_ = 1.0;
+    double sharpenStrength_ = 0.0;
 };

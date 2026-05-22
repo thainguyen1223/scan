@@ -1,0 +1,25 @@
+{
+    "configurations": [
+        {
+            "name": "Win32",
+            "includePath": [
+                "${workspaceFolder}/**",
+                "C:/Newfolder/congty/6.10.3/msvc2022_64/include/**",
+                "C:/Newfolder/congty/vcpkg/installed/x64-windows/include/**",
+                "C:/Newfolder/congty/opencv/build/include/**",
+                "C:/Newfolder/congty/ABTScanner/libs/toupcam/include/**"
+            ],
+            "defines": [
+                "UNICODE",
+                "_UNICODE",
+                "HAVE_TOUPCAM"
+            ],
+            "windowsSdkVersion": "10.0.26100.0",
+            "compilerPath": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe",
+            "cStandard": "c17",
+            "cppStandard": "c++17",
+            "intelliSenseMode": "windows-msvc-x64"
+        }
+    ],
+    "version": 4
+}

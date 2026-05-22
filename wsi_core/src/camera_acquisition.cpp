@@ -624,6 +624,21 @@ bool CameraAcquisition::setWhiteBalance(double kelvin, bool autoMode) {
     return true;
 }
 
+bool CameraAcquisition::triggerAutoWhiteBalance() {
+#ifdef HAVE_TOUPCAM
+    if (impl_->backend_ == CameraBackend::ToupCam && impl_->toupCam_) {
+        return impl_->toupCam_->setAutoWhiteBalance();
+    }
+#endif
+    // DirectShow fallback: momentarily enable auto WB then leave it on
+    if (impl_->cap_.isOpened()) {
+        impl_->cap_.set(cv::CAP_PROP_AUTO_WB, 1);
+        impl_->properties_.autoWhiteBalance = true;
+        return true;
+    }
+    return false;
+}
+
 bool CameraAcquisition::setGain(double value, bool autoMode) {
     if (!impl_->cap_.isOpened()) return false;
 
@@ -748,6 +763,15 @@ void CameraAcquisition::flushFrames() {
         std::lock_guard<std::mutex> lock(impl_->frameMutex_);
         impl_->currentFrame_ = cv::Mat();
     }
+}
+
+uint64_t CameraAcquisition::getFrameCount() const {
+#ifdef HAVE_TOUPCAM
+    if (impl_->backend_ == CameraBackend::ToupCam && impl_->toupCam_) {
+        return impl_->toupCam_->getFrameCount();
+    }
+#endif
+    return 0;  // DirectShow: grabFrame blocks internally, no dedup needed
 }
 
 } // namespace wsi
