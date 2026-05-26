@@ -107,17 +107,6 @@ void CameraPreview::setupUI() {
     histogram_ = new HistogramWidget();
     previewLayout->addWidget(histogram_);
 
-    // White balance buttons row
-    auto* wbRow = new QHBoxLayout();
-    autoWbBtn_ = new QPushButton("Auto White Balance");
-    autoWbBtn_->setToolTip("One-shot auto enhance: white balance + brightness + sharpening");
-    autoWbBtn_->setMinimumHeight(26);
-    resetWbBtn_ = new QPushButton("Reset WB");
-    resetWbBtn_->setToolTip("Reset white balance, brightness and sharpening");
-    resetWbBtn_->setMinimumHeight(26);
-    wbRow->addWidget(autoWbBtn_);
-    wbRow->addWidget(resetWbBtn_);
-    previewLayout->addLayout(wbRow);
 
     layout->addWidget(previewGroup, 1);
 
@@ -136,50 +125,6 @@ void CameraPreview::setupUI() {
             this, &CameraPreview::onResolutionChanged);
     connect(highFpsCheck_, &QCheckBox::toggled, this, &CameraPreview::onHighFpsToggled);
 
-    connect(autoWbBtn_, &QPushButton::clicked, this, [this]() {
-        if (!isConnected_ || lastFrame_.empty()) return;
-
-        // 1. White balance — hardware first, Gray World fallback
-        bool hwOk = camera_->triggerAutoWhiteBalance();
-        if (hwOk) {
-            wbGainR_ = wbGainG_ = wbGainB_ = 1.0;
-        } else {
-            std::vector<cv::Mat> ch;
-            cv::split(lastFrame_, ch);
-            double mB = cv::mean(ch[0])[0];
-            double mG = cv::mean(ch[1])[0];
-            double mR = cv::mean(ch[2])[0];
-            if (mR > 1 && mG > 1 && mB > 1) {
-                wbGainR_ = std::max(0.5, std::min(3.0, mG / mR));
-                wbGainG_ = 1.0;
-                wbGainB_ = std::max(0.5, std::min(3.0, mG / mB));
-            }
-        }
-
-        // 2. Auto brightness — target mean luminance 180 (bright background for microscopy)
-        cv::Mat gray;
-        cv::cvtColor(lastFrame_, gray, cv::COLOR_BGR2GRAY);
-        double meanLum = cv::mean(gray)[0];
-        if (meanLum > 5.0)
-            brightnessScale_ = std::max(0.5, std::min(3.0, 180.0 / meanLum));
-
-        // 3. Start enhance ramp: brightness + sharpness both increase gradually (2 s)
-        brightnessScale_ = 1.0;          // reset to neutral — ramp will carry it to target
-        sharpenStrength_ = 0.0;          // reset to no sharpening
-        sharpenTarget_   = 0.6;          // target sharpening strength
-        enhanceStep_     = 0;
-        enhanceRampTimer_->start();
-    });
-
-    connect(resetWbBtn_, &QPushButton::clicked, this, [this]() {
-        enhanceRampTimer_->stop();
-        wbGainR_ = wbGainG_ = wbGainB_ = 1.0;
-        brightnessScale_  = 1.0;
-        sharpenStrength_  = 0.0;
-        brightnessTarget_ = 1.0;
-        sharpenTarget_    = 0.0;
-        enhanceStep_      = 0;
-    });
 }
 
 void CameraPreview::onHighFpsToggled(bool enabled) {
@@ -439,17 +384,7 @@ void CameraPreview::updatePreview() {
     if (camera_->grabFrame(frame) && !frame.empty()) {
         lastFrame_ = frame.clone();
 
-        // Apply software white balance if any gain differs from 1.0
         cv::Mat display = frame;
-        if (wbGainR_ != 1.0 || wbGainG_ != 1.0 || wbGainB_ != 1.0) {
-            display = frame.clone();
-            std::vector<cv::Mat> ch;
-            cv::split(display, ch);  // B, G, R
-            ch[0].convertTo(ch[0], -1, wbGainB_);
-            ch[1].convertTo(ch[1], -1, wbGainG_);
-            ch[2].convertTo(ch[2], -1, wbGainR_);
-            cv::merge(ch, display);
-        }
 
         // Apply auto brightness
         if (brightnessScale_ != 1.0) {
@@ -528,6 +463,28 @@ void CameraPreview::onEnhanceRampTick() {
         sharpenStrength_ = sharpenTarget_;
         enhanceRampTimer_->stop();
     }
+}
+
+cv::Mat CameraPreview::applyDisplayProcessing(const cv::Mat& src) const {
+    if (src.empty()) return src;
+
+    cv::Mat out = src;
+
+    // Apply brightness scale
+    if (brightnessScale_ != 1.0) {
+        if (out.data == src.data) out = src.clone();
+        out.convertTo(out, -1, brightnessScale_, 0);
+    }
+
+    // Apply sharpening (unsharp mask)
+    if (sharpenStrength_ > 0.0) {
+        if (out.data == src.data) out = src.clone();
+        cv::Mat blurred;
+        cv::GaussianBlur(out, blurred, cv::Size(0, 0), 2.0);
+        cv::addWeighted(out, 1.0 + sharpenStrength_, blurred, -sharpenStrength_, 0, out);
+    }
+
+    return out;
 }
 
 QImage CameraPreview::matToQImage(const cv::Mat& mat) {

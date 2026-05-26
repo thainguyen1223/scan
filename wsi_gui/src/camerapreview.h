@@ -30,6 +30,8 @@ signals:
     void frameCaptured();
     // Emits display frame (BGR) + native camera resolution + blur score for live canvas overlay
     void frameReady(cv::Mat frame, double worldW, double worldH, double blurScore);
+    // Emitted when white balance / brightness changes so the scan canvas can sync colors
+    void colorCorrectionChanged(double gainR, double gainG, double gainB, double brightness);
 
 public slots:
     void connectCamera();
@@ -38,6 +40,9 @@ public slots:
 
     // Called by MainWindow to sync pipeline's detected FOV crop to this preview
     void setFovROI(const cv::Rect& roi) { if (!roi.empty()) fovROI_ = roi; }
+
+    // Apply current WB gains + brightness + sharpness to any frame (used by GL canvas)
+    cv::Mat applyDisplayProcessing(const cv::Mat& src) const;
 
 private slots:
     void onRefreshDevices();
@@ -68,8 +73,6 @@ private:
     QLabel* fpsLabel_;       // Show real-time FPS
     QLabel* usbWarningLabel_; // USB 2.0 warning
     HistogramWidget* histogram_;
-    QPushButton* autoWbBtn_;
-    QPushButton* resetWbBtn_;
 
     // Preview timer
     QTimer* previewTimer_;
@@ -95,10 +98,6 @@ private:
     // Last raw frame (for software AWB calculation)
     cv::Mat lastFrame_;
 
-    // Software white balance gains (default 1.0 = no correction)
-    double wbGainR_ = 1.0;
-    double wbGainG_ = 1.0;
-    double wbGainB_ = 1.0;
 
     // Currently applied enhance values (ramped gradually toward targets)
     double brightnessScale_ = 1.0;

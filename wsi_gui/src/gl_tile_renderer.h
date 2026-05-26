@@ -57,6 +57,13 @@ public:
     void setMinimapVisible(bool visible);
     void setTileSize(int w, int h) { tileWidth_ = w; tileHeight_ = h; }
 
+    // Color correction (white balance + brightness) applied in shader to all tiles + live frame
+    void setColorCorrection(double gainR, double gainG, double gainB, double brightness) {
+        ccGainR_ = gainR; ccGainG_ = gainG; ccGainB_ = gainB; ccBrightness_ = brightness;
+        needsRepaint_ = true;
+    }
+    void resetColorCorrection() { ccGainR_ = ccGainG_ = ccGainB_ = ccBrightness_ = 1.0; needsRepaint_ = true; }
+
     // ── Status overlay ──────────────────────────────────────────
     void setStatus(const wsi::PipelineStatus& status);
 
@@ -182,6 +189,10 @@ private:
     wsi::PipelineStatus lastStatus_;
     double blurScore_ = 0.0;
     double blurThreshold_ = 25.0;
+
+    // Color correction uniforms (white balance + brightness)
+    double ccGainR_ = 1.0, ccGainG_ = 1.0, ccGainB_ = 1.0;
+    double ccBrightness_ = 1.0;
 
     // Update throttle
     QTimer* refreshTimer_ = nullptr;

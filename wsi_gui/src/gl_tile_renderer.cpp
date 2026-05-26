@@ -41,6 +41,8 @@ uniform float uAlpha;
 uniform vec4 uBorderColor;
 uniform float uBorderWidth;   // In texcoord space (0..1)
 uniform bool uDrawBorder;
+uniform vec3 uColorMult;      // White balance gains (R, G, B) — default (1,1,1)
+uniform float uBrightness;    // Brightness scale — default 1.0
 void main() {
     vec4 texColor = texture(uTexture, vTexCoord);
     texColor.a *= uAlpha;
@@ -54,6 +56,10 @@ void main() {
             return;
         }
     }
+
+    // Apply white balance + brightness color correction
+    texColor.rgb *= uColorMult * uBrightness;
+    texColor.rgb  = clamp(texColor.rgb, 0.0, 1.0);
 
     fragColor = texColor;
 }
@@ -234,6 +240,11 @@ void GlTileRenderer::drawTiles() {
     tileShader_->setUniformValue("uResolution", QVector2D(width(), height()));
     tileShader_->setUniformValue("uAlpha", 1.0f);
     tileShader_->setUniformValue("uDrawBorder", false);
+    tileShader_->setUniformValue("uColorMult",  QVector3D(
+        static_cast<float>(ccGainR_),
+        static_cast<float>(ccGainG_),
+        static_cast<float>(ccGainB_)));
+    tileShader_->setUniformValue("uBrightness", static_cast<float>(ccBrightness_));
 
     quadVAO_.bind();
 
@@ -311,6 +322,11 @@ void GlTileRenderer::drawLiveFrame() {
     tileShader_->setUniformValue("uResolution", QVector2D(width(), height()));
     tileShader_->setUniformValue("uAlpha", 1.0f);
     tileShader_->setUniformValue("uRect", QVector4D(sx, sy, sw, sh));
+    tileShader_->setUniformValue("uColorMult",  QVector3D(
+        static_cast<float>(ccGainR_),
+        static_cast<float>(ccGainG_),
+        static_cast<float>(ccGainB_)));
+    tileShader_->setUniformValue("uBrightness", static_cast<float>(ccBrightness_));
     // Border color: green=sharp, yellow=borderline, red=blurry
     QVector4D borderColor;
     if (blurScore_ >= blurThreshold_ * 1.5) {
@@ -650,8 +666,8 @@ void GlTileRenderer::setLiveFrame(const cv::Mat& frame, double worldX, double wo
         double frameCenterY = worldY + actualH / 2.0;
 
         if (!hasInitialZoom_) {
-            // First frame: set zoom to fit frame at ~80% window width, then center
-            zoom_ = (width() * 0.8) / actualW;
+            // First frame: set zoom to fit frame at ~50% window width, then center
+            zoom_ = (width() * 0.5) / actualW;
             zoom_ = std::max(0.05, std::min(2.0, zoom_));
             hasInitialZoom_ = true;
             pan_ = QPointF(-frameCenterX, -frameCenterY);

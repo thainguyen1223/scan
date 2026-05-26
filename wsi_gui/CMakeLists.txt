@@ -116,8 +116,21 @@ if(HAVE_SERIAL_PORT)
     target_compile_definitions(wsi_gui PRIVATE HAVE_SERIAL_PORT)
 endif()
 
+# ── Copy HDSD file to build output directory automatically ──────────────────
+set(HDSD_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../docs/ABT_Scanner_HDSD.html")
+if(EXISTS "${HDSD_SRC}")
+    add_custom_command(TARGET wsi_gui POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:wsi_gui>/docs"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${HDSD_SRC}"
+            "$<TARGET_FILE_DIR:wsi_gui>/docs/ABT_Scanner_HDSD.html"
+        COMMENT "Copying ABT_Scanner_HDSD.html to output/docs/"
+    )
+endif()
+
 # Install
 install(TARGETS wsi_gui DESTINATION bin)
+install(FILES "${HDSD_SRC}" DESTINATION bin/docs OPTIONAL)
 
 # Windows specific - GUI application (no console window)
 # Set WSI_GUI_CONSOLE=ON to show console window for debugging

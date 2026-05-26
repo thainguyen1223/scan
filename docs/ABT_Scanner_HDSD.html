@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hướng Dẫn Sử Dụng – ABT Scanner v2.0</title>
+  <style>
+    /* ── Reset & Base ── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { font-size: 15px; scroll-behavior: smooth; }
+    body {
+      font-family: "Segoe UI", Arial, sans-serif;
+      background: #f5f6fa;
+      color: #23272f;
+      line-height: 1.7;
+    }
+
+    /* ── Layout ── */
+    .wrapper { display: flex; min-height: 100vh; }
+
+    /* Sidebar */
+    nav {
+      width: 260px;
+      min-width: 220px;
+      background: #1b2333;
+      color: #c8d8e8;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      padding: 0 0 24px 0;
+      flex-shrink: 0;
+    }
+    .nav-logo {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 20px 18px 14px;
+      border-bottom: 1px solid #2e3a4a;
+    }
+    .nav-logo .badge {
+      background: #1a6a8a;
+      color: #fff;
+      font-weight: 700;
+      font-size: 13px;
+      width: 40px; height: 40px;
+      border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+    .nav-logo .title { font-size: 14px; font-weight: 700; color: #e0eaf4; line-height: 1.3; }
+    .nav-logo .sub   { font-size: 10px; color: #6a8aaa; letter-spacing: 1px; }
+
+    nav ul { list-style: none; padding: 10px 0; }
+    nav ul li a {
+      display: block;
+      padding: 7px 20px;
+      color: #9ab4cc;
+      text-decoration: none;
+      font-size: 13px;
+      border-left: 3px solid transparent;
+      transition: all .15s;
+    }
+    nav ul li a:hover { color: #fff; background: #22304a; border-left-color: #29b6f6; }
+    nav ul li.section-head {
+      padding: 14px 20px 4px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 1.5px;
+      color: #4a6a8a;
+      text-transform: uppercase;
+    }
+
+    /* Main content */
+    main {
+      flex: 1;
+      padding: 40px 48px 60px;
+      max-width: 900px;
+    }
+
+    /* Cover */
+    .cover {
+      background: linear-gradient(135deg, #1b2333 60%, #1a6a8a 100%);
+      color: #fff;
+      border-radius: 12px;
+      padding: 40px 40px 32px;
+      margin-bottom: 40px;
+    }
+    .cover .logo-row {
+      display: flex; align-items: center; gap: 16px; margin-bottom: 20px;
+    }
+    .cover .logo-circle {
+      width: 60px; height: 60px;
+      background: #1a6a8a;
+      border: 2px solid #4fc3f7;
+      border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 16px; font-weight: 700;
+    }
+    .cover h1 { font-size: 28px; font-weight: 700; margin-bottom: 4px; }
+    .cover .version { font-size: 13px; color: #4fc3f7; letter-spacing: 1px; }
+    .cover p { color: #b0cce0; font-size: 14px; margin-top: 12px; max-width: 540px; }
+    .cover-meta {
+      margin-top: 24px;
+      display: flex; gap: 32px; flex-wrap: wrap;
+      font-size: 12px; color: #7a9ab0;
+    }
+    .cover-meta span strong { color: #c8d8e8; }
+
+    /* Sections */
+    section { margin-bottom: 48px; }
+    h2 {
+      font-size: 20px; font-weight: 700;
+      color: #1a6a8a;
+      padding-bottom: 8px;
+      border-bottom: 2px solid #d0e8f4;
+      margin-bottom: 20px;
+    }
+    h3 {
+      font-size: 15px; font-weight: 700;
+      color: #23272f;
+      margin: 24px 0 10px;
+    }
+    h4 {
+      font-size: 13px; font-weight: 700;
+      color: #1a6a8a;
+      margin: 16px 0 6px;
+    }
+    p { margin-bottom: 10px; }
+
+    /* Note boxes */
+    .note, .warn, .tip {
+      border-radius: 8px;
+      padding: 12px 16px;
+      margin: 16px 0;
+      font-size: 13.5px;
+    }
+    .note { background: #e8f4fd; border-left: 4px solid #29b6f6; color: #1a4060; }
+    .warn { background: #fff3e0; border-left: 4px solid #ff9800; color: #5a3000; }
+    .tip  { background: #e8f5e9; border-left: 4px solid #4caf50; color: #1a3a1a; }
+    .note::before { content: "ℹ️  "; }
+    .warn::before { content: "⚠️  "; }
+    .tip::before  { content: "💡  "; }
+
+    /* Steps */
+    ol.steps { padding-left: 0; list-style: none; counter-reset: step; }
+    ol.steps li {
+      counter-increment: step;
+      display: flex; gap: 14px;
+      margin-bottom: 14px;
+      align-items: flex-start;
+    }
+    ol.steps li::before {
+      content: counter(step);
+      background: #1a6a8a;
+      color: #fff;
+      font-weight: 700;
+      font-size: 12px;
+      min-width: 26px; height: 26px;
+      border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    /* Keyboard shortcut */
+    kbd {
+      display: inline-block;
+      background: #e9edf3;
+      border: 1px solid #bcc5d0;
+      border-bottom-width: 2px;
+      border-radius: 5px;
+      padding: 1px 7px;
+      font-family: "Consolas", monospace;
+      font-size: 12px;
+      color: #1b2333;
+    }
+
+    /* Table */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      margin: 12px 0 20px;
+    }
+    th {
+      background: #1b2333;
+      color: #c8d8e8;
+      padding: 9px 12px;
+      text-align: left;
+      font-weight: 600;
+    }
+    td { padding: 8px 12px; border-bottom: 1px solid #dde4ec; }
+    tr:nth-child(even) td { background: #f0f4f9; }
+
+    /* Panel diagram */
+    .panel-box {
+      background: #1b2333;
+      color: #c8d8e8;
+      border-radius: 10px;
+      padding: 18px 20px;
+      font-size: 13px;
+      margin: 16px 0;
+      line-height: 2;
+    }
+    .panel-box .row { display: flex; align-items: center; gap: 10px; }
+    .panel-box .lbl { color: #7a9aaa; width: 130px; flex-shrink: 0; }
+    .panel-box .val { color: #e0eaf4; }
+    .panel-box hr { border: none; border-top: 1px solid #2e3a4a; margin: 6px 0; }
+
+    /* Tag */
+    .tag {
+      display: inline-block;
+      background: #1a6a8a22;
+      color: #1a6a8a;
+      border: 1px solid #1a6a8a55;
+      border-radius: 4px;
+      padding: 1px 7px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    /* Print */
+    @media print {
+      nav { display: none; }
+      main { max-width: 100%; padding: 20px; }
+      .cover { background: #1b2333 !important; -webkit-print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+<div class="wrapper">
+
+<!-- ══════════════════════════════════════════
+     SIDEBAR NAVIGATION
+══════════════════════════════════════════ -->
+<nav>
+  <div class="nav-logo">
+    <div class="badge">ABT</div>
+    <div>
+      <div class="title">ABT Scanner</div>
+      <div class="sub">IMAGING SOLUTIONS</div>
+    </div>
+  </div>
+  <ul>
+    <li class="section-head">Tổng quan</li>
+    <li><a href="#gioi-thieu">1. Giới thiệu</a></li>
+    <li><a href="#yeu-cau">2. Yêu cầu hệ thống</a></li>
+    <li><a href="#cai-dat">3. Cài đặt &amp; khởi động</a></li>
+
+    <li class="section-head">Giao diện</li>
+    <li><a href="#giao-dien">4. Tổng quan giao diện</a></li>
+    <li><a href="#thanh-menu">5. Thanh bảng chọn</a></li>
+    <li><a href="#camera-panel">6. Bảng Camera Preview</a></li>
+    <li><a href="#stage-panel">7. Bảng Stage Control</a></li>
+    <li><a href="#acquisition-panel">8. Bảng Acquisition</a></li>
+    <li><a href="#canvas">9. Khung ảnh OpenGL</a></li>
+
+    <li class="section-head">Thao tác</li>
+    <li><a href="#ket-noi-camera">10. Kết nối camera</a></li>
+    <li><a href="#quet-tu-dong">11. Quét tự động</a></li>
+    <li><a href="#calibration">12. Hiệu chỉnh Flat-Field</a></li>
+    <li><a href="#import">13. Import </a></li>
+    <li><a href="#export">14. Xuất ảnh</a></li>
+
+    <li class="section-head">Tham chiếu</li>
+    <li><a href="#phim-tat">15. Phím tắt</a></li>
+    <li><a href="#su-co">16. Xử lý sự cố</a></li>
+    <li><a href="#lien-he">17. Liên hệ hỗ trợ</a></li>
+  </ul>
+</nav>
+
+<!-- ══════════════════════════════════════════
+     MAIN CONTENT
+══════════════════════════════════════════ -->
+<main>
+
+  <!-- Cover -->
+  <div class="cover">
+    <div class="logo-row">
+      <div class="logo-circle">ABT</div>
+      <div>
+        <h1>ABT Scanner</h1>
+        <div class="version">PHIÊN BẢN 2.0 &nbsp;·&nbsp; MÃ SẢN PHẨM: ABT-WSI-2000</div>
+      </div>
+    </div>
+    <p>Hướng dẫn sử dụng phần mềm chụp tiêu bản toàn trường (Whole Slide Imaging) dùng cho giải phẫu bệnh kỹ thuật số.</p>
+    <div class="cover-meta">
+      <span><strong>Nhà phát hành:</strong> CÔNG TY TNHH GIẢI PHÁP Y SINH ABT</span>
+      <span><strong>Website:</strong> <a href="https://abtvn.com/" style="color:#4fc3f7;">abtvn.com</a></span>
+      <span><strong>Bản quyền:</strong> © 2025–2026</span>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="gioi-thieu">
+    <h2>1. Giới thiệu</h2>
+    <p>
+      <strong>ABT Scanner</strong> là phần mềm thu nhận và ghép ảnh kính hiển vi toàn trường
+      (Whole Slide Imaging – WSI), được thiết kế cho các phòng giải phẫu bệnh kỹ thuật số.
+      Phần mềm tự động điều khiển bàn máy, chụp từng vùng ảnh rồi ghép thành một tiêu bản
+      độ phân giải cao, xuất ra định dạng BigTIFF / OME-TIFF / SVS dùng được với hầu hết
+      phần mềm xem tiêu bản số.
+    </p>
+    <h3>Tính năng chính</h3>
+    <ul style="padding-left:20px; margin-bottom:12px;">
+      <li>Ghép ảnh tự động theo thuật toán phase-correlation</li>
+      <li>Hiệu chỉnh độ đều sáng Flat-Field / Dark-Field</li>
+      <li>Xuất đa định dạng: BigTIFF, OME-TIFF, SVS</li>
+      <li>Import dữ liệu từ máy quét LandingMed</li>
+      <li>Hiển thị ảnh OpenGL – hỗ trợ zoom / pan mượt mà</li>
+      <li>Điều chỉnh màu sắc trực tiếp (White Balance, Brightness, Contrast, Saturation)</li>
+    </ul>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="yeu-cau">
+    <h2>2. Yêu cầu hệ thống</h2>
+    <table>
+      <tr><th>Thành phần</th><th>Tối thiểu</th><th>Khuyến nghị</th></tr>
+      <tr><td>Hệ điều hành</td><td>Windows 10 64-bit</td><td>Windows 11 64-bit</td></tr>
+      <tr><td>CPU</td><td>Intel Core i5 thế hệ 8</td><td>Intel Core i7 thế hệ 10 trở lên</td></tr>
+      <tr><td>RAM</td><td>8 GB</td><td>16 GB</td></tr>
+      <tr><td>Màn hình</td><td>1920 × 1080, 60 Hz</td><td>2560 × 1440, 60 Hz</td></tr>
+      <tr><td>GPU</td><td>Hỗ trợ OpenGL 3.3</td><td>NVIDIA GTX 1060 / AMD RX 580 trở lên</td></tr>
+      <tr><td>Cổng camera</td><td>USB 3.0</td><td>USB 3.1 / GigE</td></tr>
+      <tr><td>Lưu trữ</td><td>500 MB trống (chương trình)</td><td>SSD ≥ 50 GB (lưu dữ liệu scan)</td></tr>
+    </table>
+    <div class="warn">
+      Camera kết nối qua cổng USB 2.0 sẽ bị giới hạn tốc độ truyền ảnh, ảnh hưởng đến
+      chất lượng quét. Luôn sử dụng cổng USB 3.0 (màu xanh).
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="cai-dat">
+    <h2>3. Cài đặt &amp; Khởi động</h2>
+    <ol class="steps">
+      <li>Chạy file <strong>ABTScanner_Setup.exe</strong> và làm theo hướng dẫn cài đặt.</li>
+      <li>Kết nối camera vào cổng <strong>USB 3.0</strong> trước khi mở phần mềm.</li>
+      <li>Nhấn đúp biểu tượng <strong>ABT Scanner</strong> trên màn hình nền để khởi động.</li>
+      <li>Giao diện chính xuất hiện với 3 bảng điều khiển bên trái (Camera Preview, Stage Control) và bên phải (Acquisition).</li>
+    </ol>
+    <div class="tip">
+      Đặt file hướng dẫn <code>ABT_Scanner_HDSD.html</code> (hoặc <code>.pdf</code>) vào
+      cùng thư mục với file <code>ABTScanner.exe</code> để nhấn <kbd>F1</kbd> mở ngay từ trong phần mềm.
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="giao-dien">
+    <h2>4. Tổng quan giao diện</h2>
+    <p>Giao diện chính chia làm các vùng:</p>
+    <div class="panel-box">
+      <div class="row"><span class="lbl">Thanh bảng chọn</span><span class="val">Trên cùng — File / View / Tools / Help</span></div>
+      <hr/>
+      <div class="row"><span class="lbl">Thanh công cụ</span><span class="val">Phía dưới bảng chọn — New / Open / Save / Import / Export / Scan (F5)</span></div>
+      <hr/>
+      <div class="row"><span class="lbl">Camera Preview</span><span class="val">Dock trái — kết nối camera, xem ảnh trực tiếp</span></div>
+      <div class="row"><span class="lbl">Stage Control</span><span class="val">Dock trái (tab) — điều khiển bàn máy XY</span></div>
+      <hr/>
+      <div class="row"><span class="lbl">Khung ảnh OpenGL</span><span class="val">Trung tâm — hiển thị ảnh ghép, zoom / pan</span></div>
+      <hr/>
+      <div class="row"><span class="lbl">Acquisition</span><span class="val">Dock phải — cài đặt và điều khiển quét</span></div>
+      <hr/>
+      <div class="row"><span class="lbl">Thanh trạng thái</span><span class="val">Dưới cùng — trạng thái, FPS, số tile, tọa độ chuột</span></div>
+    </div>
+    <div class="note">Các bảng điều khiển dock có thanh cuộn — kéo xuống nếu nội dung bị cắt.</div>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="thanh-menu">
+    <h2>5. Thanh bảng chọn</h2>
+
+    <h3>Menu File</h3>
+    <table>
+      <tr><th>Mục</th><th>Phím tắt</th><th>Chức năng</th></tr>
+      <tr><td>New Project</td><td><kbd>Ctrl</kbd>+<kbd>N</kbd></td><td>Tạo dự án mới, xóa toàn bộ ảnh hiện tại</td></tr>
+      <tr><td>Open Project…</td><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Mở dự án đã lưu trước đó</td></tr>
+      <tr><td>Save Project</td><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Lưu dự án hiện tại</td></tr>
+      <tr><td>Import</td><td><kbd>Ctrl</kbd>+<kbd>I</kbd></td><td>Import dữ liệu từ máy quét LandingMed</td></tr>
+      <tr><td>Export…</td><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>Xuất ảnh ghép ra file</td></tr>
+      <tr><td>Exit</td><td><kbd>Alt</kbd>+<kbd>F4</kbd></td><td>Thoát chương trình</td></tr>
+    </table>
+
+    <h3>Menu Tools</h3>
+    <table>
+      <tr><th>Mục</th><th>Phím tắt</th><th>Chức năng</th></tr>
+      <tr><td>Start Auto Scan</td><td><kbd>F5</kbd></td><td>Bắt đầu / dừng quét tự động</td></tr>
+      <tr><td>Flat-Field Calibration…</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd></td><td>Hiệu chỉnh độ đều sáng camera</td></tr>
+      <tr><td>DIY Stage Settings…</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd></td><td>Cấu hình bàn máy DIY (cổng COM)</td></tr>
+      <tr><td>Settings…</td><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td>Tùy chỉnh cài đặt chung</td></tr>
+    </table>
+
+    <h3>Menu Help</h3>
+    <table>
+      <tr><th>Mục</th><th>Phím tắt</th><th>Chức năng</th></tr>
+      <tr><td>Help Content</td><td><kbd>F1</kbd></td><td>Mở file hướng dẫn sử dụng này</td></tr>
+      <tr><td>About ABT Scanner</td><td>—</td><td>Thông tin phiên bản phần mềm</td></tr>
+      <tr><td>About Qt</td><td>—</td><td>Thông tin thư viện Qt</td></tr>
+    </table>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="camera-panel">
+    <h2>6. Bảng Camera Preview</h2>
+    <p>Bảng <strong>Camera Preview</strong> nằm ở dock trái, dùng để kết nối camera và xem ảnh trực tiếp.</p>
+
+    <h3>Các thành phần</h3>
+    <table>
+      <tr><th>Thành phần</th><th>Chức năng</th></tr>
+      <tr><td>Device (danh sách thiết bị)</td><td>Chọn camera từ danh sách các thiết bị UVC đã kết nối</td></tr>
+      <tr><td>Nút Refresh</td><td>Tìm lại danh sách thiết bị nếu vừa cắm camera</td></tr>
+      <tr><td>Resolution</td><td>Chọn độ phân giải camera</td></tr>
+      <tr><td>60 fps Mode</td><td>Bật chế độ 60 FPS (sử dụng độ phân giải thấp hơn)</td></tr>
+      <tr><td>Connect / Disconnect</td><td>Kết nối hoặc ngắt kết nối camera đã chọn</td></tr>
+      <tr><td>Khung xem trực tiếp</td><td>Hiển thị ảnh trực tiếp từ camera</td></tr>
+      <tr><td>Histogram</td><td>Biểu đồ phân bố sáng của ảnh hiện tại</td></tr>
+      <tr><td>Auto WB</td><td>Tự động cân bằng trắng dựa trên ảnh hiện tại</td></tr>
+      <tr><td>Reset WB</td><td>Đặt lại cân bằng trắng về mặc định</td></tr>
+      <tr><td>FPS</td><td>Số khung hình mỗi giây đang nhận từ camera</td></tr>
+    </table>
+    <div class="note">
+      Khi camera kết nối qua USB 2.0, cảnh báo màu vàng sẽ xuất hiện trong bảng.
+      Chất lượng ảnh và tốc độ quét sẽ bị ảnh hưởng.
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="stage-panel">
+    <h2>7. Bảng Stage Control</h2>
+    <p>Bảng <strong>Stage Control</strong> dùng để điều khiển thủ công vị trí bàn máy XY.</p>
+
+    <h3>Manual Control</h3>
+    <table>
+      <tr><th>Điều khiển</th><th>Chức năng</th></tr>
+      <tr><td>Nút ▲ ▼ ◄ ►</td><td>Di chuyển bàn máy theo hướng tương ứng một bước</td></tr>
+      <tr><td>Step (mm)</td><td>Khoảng cách di chuyển mỗi lần nhấn nút (mm)</td></tr>
+    </table>
+
+    <h3>Go To Position</h3>
+    <table>
+      <tr><th>Trường</th><th>Chức năng</th></tr>
+      <tr><td>X (mm)</td><td>Tọa độ X đích muốn di chuyển đến</td></tr>
+      <tr><td>Y (mm)</td><td>Tọa độ Y đích muốn di chuyển đến</td></tr>
+      <tr><td>Nút Go</td><td>Thực hiện di chuyển đến tọa độ đã nhập</td></tr>
+    </table>
+
+    <h3>Current Position</h3>
+    <p>Hiển thị tọa độ thực tế hiện tại của bàn máy (X, Y tính bằng mm).</p>
+
+    <div class="tip">
+      Sử dụng <strong>Step nhỏ (0.01–0.1 mm)</strong> khi căn chỉnh mẫu ban đầu để tránh va chạm với vật kính.
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="acquisition-panel">
+    <h2>8. Bảng Acquisition</h2>
+    <p>Bảng <strong>Acquisition</strong> (dock phải) chứa toàn bộ cài đặt và điều khiển quá trình quét.</p>
+
+    <h3>Nhóm cài đặt chất lượng ảnh</h3>
+    <table>
+      <tr><th>Tham số</th><th>Ý nghĩa</th><th>Giá trị điển hình</th></tr>
+      <tr><td>Blur Threshold</td><td>Ngưỡng độ sắc nét tối thiểu để chấp nhận ảnh</td><td>25 – 50</td></tr>
+      <tr><td>Min Movement (mm)</td><td>Dịch chuyển tối thiểu để ghi tile mới (tránh trùng)</td><td>0.05 – 0.2</td></tr>
+      <tr><td>Max Movement (mm)</td><td>Dịch chuyển tối đa cho phép (loại bỏ nhảy đột ngột)</td><td>5 – 20</td></tr>
+      <tr><td>Min Matches</td><td>Số điểm đặc trưng tối thiểu cần khớp để chấp nhận ghép ảnh</td><td>10 – 30</td></tr>
+    </table>
+
+    <h3>Nhóm hậu xử lý màu sắc</h3>
+    <table>
+      <tr><th>Điều chỉnh</th><th>Chức năng</th></tr>
+      <tr><td>Brightness</td><td>Độ sáng tổng thể của ảnh</td></tr>
+      <tr><td>Contrast</td><td>Độ tương phản (chênh lệch sáng – tối)</td></tr>
+      <tr><td>Saturation</td><td>Độ bão hòa màu sắc</td></tr>
+      <tr><td>Nút Reset</td><td>Đặt lại 3 giá trị trên về mặc định</td></tr>
+    </table>
+
+    <h3>Các nút điều khiển chính</h3>
+    <table>
+      <tr><th>Nút</th><th>Chức năng</th></tr>
+      <tr><td><span class="tag">Start</span></td><td>Bắt đầu quét tự động (yêu cầu camera đã kết nối)</td></tr>
+      <tr><td><span class="tag">Stop</span></td><td>Dừng quét, giữ nguyên dữ liệu đã thu</td></tr>
+      <tr><td><span class="tag">Reset</span></td><td>Xóa toàn bộ tile đã ghép, bắt đầu lại từ đầu</td></tr>
+    </table>
+
+    <h3>Nhóm trạng thái quét</h3>
+    <table>
+      <tr><th>Chỉ số</th><th>Ý nghĩa</th></tr>
+      <tr><td>Status</td><td>Trạng thái hiện tại (Scanning / Stopped / Error…)</td></tr>
+      <tr><td>Blur</td><td>Điểm độ sắc nét của frame hiện tại</td></tr>
+      <tr><td>Movement</td><td>Lượng dịch chuyển phát hiện được (mm)</td></tr>
+      <tr><td>Matches</td><td>Số điểm đặc trưng khớp được trong lần ghép gần nhất</td></tr>
+      <tr><td>Position</td><td>Tọa độ thế giới (world) ước tính hiện tại (px)</td></tr>
+      <tr><td>Tiles</td><td>Tổng số tile đã ghép thành công</td></tr>
+    </table>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="canvas">
+    <h2>9. Khung ảnh OpenGL</h2>
+    <p>Vùng trung tâm hiển thị ảnh ghép theo thời gian thực, được tăng tốc bằng GPU (OpenGL 3.3).</p>
+
+    <h3>Điều khiển chuột</h3>
+    <table>
+      <tr><th>Thao tác</th><th>Chức năng</th></tr>
+      <tr><td>Lăn bánh cuộn</td><td>Phóng to / thu nhỏ</td></tr>
+      <tr><td>Giữ chuột trái + kéo</td><td>Pan (di chuyển khung nhìn)</td></tr>
+      <tr><td>Nhấn đúp chuột trái</td><td>Đặt lại zoom về 100%</td></tr>
+    </table>
+
+    <h3>Phím tắt trong khung ảnh</h3>
+    <table>
+      <tr><th>Phím</th><th>Chức năng</th></tr>
+      <tr><td><kbd>+</kbd> / <kbd>-</kbd></td><td>Phóng to / Thu nhỏ</td></tr>
+      <tr><td><kbd>F</kbd></td><td>Fit to window – vừa khung hình</td></tr>
+      <tr><td><kbd>R</kbd></td><td>Reset về trạng thái ban đầu</td></tr>
+      <tr><td><kbd>C</kbd></td><td>Bật / tắt chế độ Follow Camera (camera tự đi theo)</td></tr>
+      <tr><td><kbd>G</kbd></td><td>Bật / tắt lưới (grid)</td></tr>
+    </table>
+
+    <h3>Lớp phủ trạng thái (Status Overlay)</h3>
+    <p>Góc trên bên trái khung ảnh hiển thị thông tin quét theo thời gian thực:
+    số tile, FPS, điểm blur, trạng thái pipeline.</p>
+
+    <div class="tip">
+      Bật <strong>Follow Camera</strong> (<kbd>C</kbd>) trong khi quét để khung nhìn
+      tự động di chuyển theo vị trí camera hiện tại.
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="ket-noi-camera">
+    <h2>10. Kết nối camera</h2>
+    <ol class="steps">
+      <li>Cắm camera vào cổng <strong>USB 3.0</strong> (cổng màu xanh).</li>
+      <li>Trong bảng <strong>Camera Preview</strong>, nhấn <strong>Refresh</strong> để cập nhật danh sách thiết bị.</li>
+      <li>Chọn tên camera từ danh sách <strong>Device</strong>.</li>
+      <li>Chọn <strong>Resolution</strong> phù hợp (khuyến nghị độ phân giải gốc của camera).</li>
+      <li>Nhấn <strong>Connect</strong>. Ảnh trực tiếp sẽ xuất hiện trong bảng.</li>
+      <li>(Tùy chọn) Nhấn <strong>Auto WB</strong> để cân bằng trắng tự động.</li>
+    </ol>
+    <div class="note">
+      Sau khi kết nối thành công, nút <strong>Start</strong> trong bảng Acquisition sẽ được kích hoạt.
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="quet-tu-dong">
+    <h2>11. Quét tự động</h2>
+
+    <h3>Chuẩn bị trước khi quét</h3>
+    <ol class="steps">
+      <li>Đặt tiêu bản lên bàn máy, chỉnh vùng quan sát với bảng <strong>Stage Control</strong>.</li>
+      <li>Điều chỉnh tiêu cự kính hiển vi để ảnh sắc nét (quan sát trong khung Camera Preview).</li>
+      <li>Nhấn <strong>Auto WB</strong> để cân bằng màu trước khi quét.</li>
+      <li>(Khuyến nghị) Thực hiện hiệu chỉnh Flat-Field (xem Mục 12) để loại bỏ vignetting.</li>
+    </ol>
+
+    <h3>Thực hiện quét</h3>
+    <ol class="steps">
+      <li>Kiểm tra các tham số trong bảng Acquisition (Blur Threshold, Min Movement, v.v.).</li>
+      <li>Nhấn nút <strong>Start</strong> hoặc nhấn <kbd>F5</kbd>.</li>
+      <li>Di chuyển bàn máy qua vùng cần chụp — phần mềm tự động ghép ảnh theo thời gian thực.</li>
+      <li>Theo dõi chỉ số <strong>Blur</strong> và <strong>Matches</strong> để đảm bảo ảnh được ghép tốt.</li>
+      <li>Nhấn <strong>Stop</strong> hoặc <kbd>F5</kbd> lần nữa để dừng quét.</li>
+    </ol>
+
+    <div class="warn">
+      Nếu chỉ số <strong>Blur</strong> thấp hơn <em>Blur Threshold</em> liên tục, ảnh bị mờ —
+      hãy kiểm tra lại tiêu cự kính hiển vi.
+    </div>
+
+    <h3>Sau khi quét</h3>
+    <ol class="steps">
+      <li>Khung ảnh OpenGL hiển thị tiêu bản đã ghép đầy đủ.</li>
+      <li>Sử dụng chuột để kiểm tra chất lượng ảnh (zoom, pan).</li>
+      <li>Xuất ảnh qua menu <strong>File → Export…</strong> (<kbd>Ctrl</kbd>+<kbd>E</kbd>).</li>
+    </ol>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="calibration">
+    <h2>12. Hiệu chỉnh Flat-Field</h2>
+    <p>
+      Hiệu chỉnh Flat-Field giúp loại bỏ hiện tượng vignetting (sáng ở giữa, tối ở góc) và
+      điểm chết (dead pixel) trên cảm biến camera, giúp ảnh ghép đồng đều hơn.
+    </p>
+
+    <h3>Quy trình hiệu chỉnh</h3>
+    <ol class="steps">
+      <li>Vào menu <strong>Tools → Flat-Field Calibration…</strong> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>).</li>
+      <li><strong>Chụp Flat Field:</strong> Đặt vùng trắng đồng đều (không có mẫu) dưới kính,
+          nhấn <strong>Capture Flat Field</strong>. Chụp ít nhất 10–20 khung.</li>
+      <li><strong>Chụp Dark Field:</strong> Che hoàn toàn ống kính camera, nhấn
+          <strong>Capture Dark Field</strong>. Chụp ít nhất 5–10 khung.</li>
+      <li>Nhấn <strong>Compute Calibration</strong> để tính toán. Giá trị Uniformity (%) xuất hiện.</li>
+      <li>Nhấn <strong>Save Calibration</strong> để lưu ra file, dùng lại cho những lần sau.</li>
+      <li>Nhấn OK. Hiệu chỉnh sẽ được áp dụng tự động trong mọi lần quét tiếp theo.</li>
+    </ol>
+
+    <div class="tip">
+      Uniformity ≥ 90% là tốt. Nếu thấp hơn, hãy vệ sinh kính vật kính và chụp lại Flat Field.
+    </div>
+    <div class="note">
+      Sử dụng <strong>Load Calibration</strong> để nạp file hiệu chỉnh đã lưu từ lần trước,
+      tiết kiệm thời gian.
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="import">
+    <h2>13. Import</h2>
+    <p>ABT Scanner hỗ trợ import trực tiếp dữ liệu thô từ máy quét LandingMed.</p>
+
+    <ol class="steps">
+      <li>Vào menu <strong>File → Import</strong> (<kbd>Ctrl</kbd>+<kbd>I</kbd>).</li>
+      <li>Chọn thư mục gốc của dữ liệu LandingMed (chứa file <code>Scan.txt</code> hoặc thư mục <code>Images/</code>).</li>
+      <li>Phần mềm tự động đọc file <code>Scan.txt</code> để lấy tọa độ Row/Col và ghép ảnh.</li>
+      <li>Sau khi import hoàn tất, ảnh hiển thị trong khung OpenGL.</li>
+      <li>Xuất ảnh theo Mục 14 nếu cần.</li>
+    </ol>
+
+    <div class="note">
+      Nếu không có <code>Scan.txt</code>, phần mềm sẽ thử tìm ảnh trực tiếp trong thư mục
+      <code>Images/</code> và <code>Blocks/Lxx</code>.
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="export">
+    <h2>14. Xuất ảnh (Export)</h2>
+
+    <ol class="steps">
+      <li>Vào menu <strong>File → Export…</strong> hoặc nhấn <kbd>Ctrl</kbd>+<kbd>E</kbd>.</li>
+      <li>Chọn <strong>thư mục lưu</strong> và đặt tên file.</li>
+      <li>Chọn <strong>định dạng xuất</strong>:</li>
+    </ol>
+
+    <table>
+      <tr><th>Định dạng</th><th>Ứng dụng</th></tr>
+      <tr><td>BigTIFF</td><td>File TIFF lớn hơn 4 GB, tương thích rộng</td></tr>
+      <tr><td>OME-TIFF</td><td>TIFF kèm metadata chuẩn OME (khuyến nghị cho y tế)</td></tr>
+      <tr><td>SVS</td><td>Tương thích phần mềm Aperio ImageScope</td></tr>
+    </table>
+
+    <h4>Các tùy chọn khác</h4>
+    <table>
+      <tr><th>Tùy chọn</th><th>Ý nghĩa</th></tr>
+      <tr><td>Objective</td><td>Chọn bội giác vật kính đã sử dụng (4×, 10×, 20×, 40×)</td></tr>
+      <tr><td>Pyramid Levels</td><td>Số mức độ phân giải trong pyramid (1 = chỉ full-res)</td></tr>
+    </table>
+
+    <div class="tip">
+      Chọn <strong>Pyramid Levels ≥ 3</strong> để phần mềm xem tiêu bản có thể zoom nhanh
+      mà không cần giải nén toàn bộ ảnh.
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="phim-tat">
+    <h2>15. Bảng phím tắt tổng hợp</h2>
+    <table>
+      <tr><th>Phím tắt</th><th>Chức năng</th></tr>
+      <tr><td><kbd>F1</kbd></td><td>Mở hướng dẫn sử dụng</td></tr>
+      <tr><td><kbd>F5</kbd></td><td>Bắt đầu / Dừng quét tự động</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>N</kbd></td><td>Dự án mới</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Mở dự án</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Lưu dự án</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>I</kbd></td><td>Import</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>Export ảnh</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd></td><td>Mở hộp thoại Flat-Field Calibration</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd></td><td>Cài đặt bàn máy DIY (Stage Settings)</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td>Mở cài đặt chung</td></tr>
+      <tr><td><kbd>+</kbd> / <kbd>-</kbd></td><td>Phóng to / Thu nhỏ (trong khung ảnh)</td></tr>
+      <tr><td><kbd>F</kbd></td><td>Fit to window</td></tr>
+      <tr><td><kbd>R</kbd></td><td>Reset view</td></tr>
+      <tr><td><kbd>C</kbd></td><td>Bật / tắt Follow Camera</td></tr>
+      <tr><td><kbd>G</kbd></td><td>Bật / tắt lưới (grid)</td></tr>
+    </table>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="su-co">
+    <h2>16. Xử lý sự cố thường gặp</h2>
+
+    <h3>Camera không hiển thị trong danh sách</h3>
+    <ul style="padding-left:20px;">
+      <li>Kiểm tra cáp USB và cổng USB 3.0.</li>
+      <li>Thử rút ra cắm lại camera, rồi nhấn <strong>Refresh</strong>.</li>
+      <li>Cài driver camera theo hướng dẫn của nhà sản xuất thiết bị.</li>
+      <li>Kiểm tra Device Manager của Windows xem camera có bị lỗi không.</li>
+    </ul>
+
+    <h3>Ảnh bị mờ, Blur score thấp</h3>
+    <ul style="padding-left:20px;">
+      <li>Điều chỉnh lại tiêu cự kính hiển vi cho đến khi ảnh sắc nét trong Camera Preview.</li>
+      <li>Vệ sinh kính vật kính và mặt kính đỡ tiêu bản.</li>
+      <li>Giảm giá trị <strong>Blur Threshold</strong> nếu mẫu vốn có độ tương phản thấp.</li>
+    </ul>
+
+    <h3>Ảnh không ghép được (Matches = 0)</h3>
+    <ul style="padding-left:20px;">
+      <li>Di chuyển bàn máy chậm lại để tăng vùng chồng lắp giữa các tile.</li>
+      <li>Tăng giá trị <strong>Max Movement</strong> nếu bàn máy di chuyển nhanh.</li>
+      <li>Đảm bảo tiêu bản có cấu trúc đủ (không phải vùng trắng trống).</li>
+    </ul>
+
+    <h3>Phần mềm không mở được file Export</h3>
+    <ul style="padding-left:20px;">
+      <li>Cài phần mềm xem tiêu bản tương thích: QuPath, Aperio ImageScope, OMERO.</li>
+      <li>Kiểm tra đủ dung lượng ổ đĩa trước khi xuất (tiêu bản có thể nặng hàng GB).</li>
+    </ul>
+
+    <h3>Màn hình đen sau khi khởi động</h3>
+    <ul style="padding-left:20px;">
+      <li>Cập nhật driver GPU (NVIDIA / AMD / Intel).</li>
+      <li>Kiểm tra card đồ họa hỗ trợ OpenGL 3.3 trở lên.</li>
+    </ul>
+
+    <div class="note">
+      Nếu vấn đề vẫn tiếp diễn, vui lòng liên hệ bộ phận hỗ trợ kỹ thuật (xem Mục 17).
+    </div>
+  </section>
+
+  <!-- ─────────────────────────────────────── -->
+  <section id="lien-he">
+    <h2>17. Liên hệ hỗ trợ</h2>
+    <table>
+      <tr><th>Kênh</th><th>Thông tin</th></tr>
+      <tr><td>Website</td><td><a href="https://abtvn.com/" target="_blank">https://abtvn.com/</a></td></tr>
+      <tr><td>Email</td><td>support@abt-vn.net</td></tr>
+      <tr><td>Địa chỉ</td><td>CÔNG TY TNHH GIẢI PHÁP Y SINH ABT, Việt Nam</td></tr>
+    </table>
+    <p style="margin-top:16px; color:#666; font-size:13px;">
+      © 2025–2026 CÔNG TY TNHH GIẢI PHÁP Y SINH ABT. Mọi quyền được bảo lưu.<br/>
+      Tài liệu này áp dụng cho ABT Scanner phiên bản 2.0.0 (ABT-WSI-2000).
+    </p>
+  </section>
+
+</main>
+</div>
+</body>
+</html>

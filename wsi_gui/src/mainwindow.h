@@ -50,6 +50,7 @@ private slots:
     void onSettings();
     void onCalibration();
     void onAbout();
+    void onHelpContent();
 
     void onCameraConnected();
     void onCameraDisconnected();

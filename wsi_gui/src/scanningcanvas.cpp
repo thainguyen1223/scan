@@ -41,7 +41,11 @@ void ScanningCanvas::clear() {
     liveFramePos_ = QPointF(0, 0);
     cachedMinimapBg_ = QImage();
     minimapDirty_ = true;
-    hasInitialZoom_ = false;  // Reset so next scan starts with fresh zoom
+    // Reset view state so next scan starts fresh at 145%
+    pan_ = QPointF(0, 0);
+    zoom_ = 1.45;
+    followCamera_ = true;   // Re-enable follow so first frame auto-centers
+    hasInitialZoom_ = false;
     scheduleUpdate();
 }
 
@@ -100,10 +104,9 @@ void ScanningCanvas::setLiveFrame(const QImage& frame, const QPointF& position, 
         // Set pan to center the frame on screen
         pan_ = QPointF(-frameCenter.x(), -frameCenter.y());
 
-        // Set initial zoom so camera frame fills ~60% of window width
+        // Fixed initial zoom 145% when scanner first opens
         if (!hasInitialZoom_) {
-            zoom_ = (width() * 0.6) / frameWorldW;
-            zoom_ = std::max(0.1, std::min(2.0, zoom_));
+            zoom_ = 1.45;
             hasInitialZoom_ = true;
         }
     }
@@ -150,6 +153,8 @@ void ScanningCanvas::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
+
+    // Always use smooth interpolation for microscopy images
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
 
     // Draw checkered background (like ToupView) - ALWAYS visible
@@ -411,7 +416,7 @@ void ScanningCanvas::zoomIn() {
 
 void ScanningCanvas::zoomOut() {
     zoom_ /= 1.25;
-    zoom_ = std::max(zoom_, 0.1);
+    zoom_ = std::max(zoom_, 0.01);
     update();
 }
 
@@ -426,6 +431,7 @@ void ScanningCanvas::fitToWindow() {
         double scaleX = width() / worldW;
         double scaleY = height() / worldH;
         zoom_ = std::min(scaleX, scaleY) * 0.9;
+        zoom_ = std::max(zoom_, 0.01); // Clamp so large imports don't fall below wheel-zoom minimum
         // Center on background center in world coords
         QPointF bgCenter = bgOrigin_ + QPointF(worldW / 2.0, worldH / 2.0);
         pan_ = QPointF(-bgCenter.x(), -bgCenter.y());
@@ -462,13 +468,22 @@ void ScanningCanvas::wheelEvent(QWheelEvent* event) {
     followCamera_ = false;
 
     double factor = event->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15;
-    double oldZoom = zoom_;
-    zoom_ *= factor;
-    zoom_ = std::max(0.1, std::min(10.0, zoom_));
 
-    // Zoom towards mouse position
+    // Step 1: Capture world point under cursor BEFORE changing zoom
     QPointF mouseWorld = screenToWorld(event->position());
-    pan_ = pan_ - mouseWorld * (1.0 - oldZoom / zoom_);
+
+    // Step 2: Apply zoom
+    zoom_ *= factor;
+    zoom_ = std::max(0.01, std::min(10.0, zoom_));
+
+    // Step 3: Adjust pan so mouseWorld stays under the cursor after zoom
+    // Derivation: screen = (world + pan) * zoom + center
+    //   => pan = (screen - center) / zoom - world
+    QPointF s = event->position();
+    pan_ = QPointF(
+        (s.x() - width()  / 2.0) / zoom_ - mouseWorld.x(),
+        (s.y() - height() / 2.0) / zoom_ - mouseWorld.y()
+    );
 
     update();
     event->accept();

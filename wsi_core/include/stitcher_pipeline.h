@@ -59,7 +59,8 @@ struct PipelineConfig {
     bool enableFOVCrop = true;
     int fovBrightnessThreshold = 25;
     int fovMarginPixels  = 80;          // Inset margin (all 4 sides)
-    int fovMarginPixelsX = 250;         // Extra inset for left + right sides only
+    int fovMarginPixelsX = 0;           // Extra inset for left + right sides only
+                                        // (was 250 — caused portrait crop on landscape 2048×1080 cameras)
 
     // Flat-field calibration (external - caller supplies FlatFieldCalibration)
     bool enableFlatField = false;

@@ -40,6 +40,10 @@
 #include <QLabel>
 #include <QPixmap>
 #include <QSizePolicy>
+#include <QScrollArea>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QFileInfo>
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
@@ -156,7 +160,7 @@ void MainWindow::createMenus() {
 
     fileMenu->addSeparator();
 
-    QAction* importAction = fileMenu->addAction("&Import LandingMed...", this, &MainWindow::onImportLandingMed);
+    QAction* importAction = fileMenu->addAction("Import...", this, &MainWindow::onImportLandingMed);
     importAction->setShortcut(QKeySequence("Ctrl+I"));
 
     QAction* exportAction = fileMenu->addAction("&Export...", this, &MainWindow::onExport);
@@ -194,6 +198,9 @@ void MainWindow::createMenus() {
 
     // Help menu
     QMenu* helpMenu = menuBar()->addMenu("&Help");
+    QAction* helpContentAction = helpMenu->addAction("&Help Content", this, &MainWindow::onHelpContent);
+    helpContentAction->setShortcut(QKeySequence::HelpContents);   // F1
+    helpMenu->addSeparator();
     helpMenu->addAction("&About ABT Scanner", this, &MainWindow::onAbout);
     helpMenu->addAction("About &Qt", qApp, &QApplication::aboutQt);
 }
@@ -214,7 +221,7 @@ void MainWindow::createToolBars() {
     mainToolBar->addSeparator();
 
     auto* importAct = mainToolBar->addAction("Import", this, &MainWindow::onImportLandingMed);
-    importAct->setToolTip("Import LandingMed data (Ctrl+I)");
+    importAct->setToolTip("Import  data (Ctrl+I)");
     auto* exportAct = mainToolBar->addAction("Export", this, &MainWindow::onExport);
     exportAct->setToolTip("Export slide image (Ctrl+E)");
 
@@ -280,12 +287,24 @@ void MainWindow::createToolBars() {
     mainToolBar->addWidget(logoBadge);
 }
 
+// Helper: wrap a widget inside a QScrollArea that inherits background
+static QScrollArea* makeDockScrollArea(QWidget* content)
+{
+    auto* scroll = new QScrollArea();
+    scroll->setWidget(content);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scroll->setFrameShape(QFrame::NoFrame);          // no ugly border inside dock
+    return scroll;
+}
+
 void MainWindow::createDockWidgets() {
     // Camera preview dock
     cameraDock_ = new QDockWidget("Camera Preview", this);
     cameraDock_->setObjectName("CameraDock");
     cameraPreview_ = new CameraPreview(camera_.get(), this);
-    cameraDock_->setWidget(cameraPreview_);
+    cameraDock_->setWidget(makeDockScrollArea(cameraPreview_));
     addDockWidget(Qt::LeftDockWidgetArea, cameraDock_);
 
     connect(cameraPreview_, &CameraPreview::connected, this, &MainWindow::onCameraConnected);
@@ -296,18 +315,24 @@ void MainWindow::createDockWidgets() {
     connect(cameraPreview_, &CameraPreview::frameReady,
             this, &MainWindow::onPreviewFrame);
 
+    // Sync WB/brightness color correction from CameraPreview to GL scan canvas
+    connect(cameraPreview_, &CameraPreview::colorCorrectionChanged,
+            this, [this](double gainR, double gainG, double gainB, double brightness) {
+        glRenderer_->setColorCorrection(gainR, gainG, gainB, brightness);
+    });
+
     // Stage control dock
     stageDock_ = new QDockWidget("Stage Control", this);
     stageDock_->setObjectName("StageDock");
     stageControl_ = new StageControl(this);
-    stageDock_->setWidget(stageControl_);
+    stageDock_->setWidget(makeDockScrollArea(stageControl_));
     addDockWidget(Qt::LeftDockWidgetArea, stageDock_);
 
     // Acquisition panel dock
     acquisitionDock_ = new QDockWidget("Acquisition", this);
     acquisitionDock_->setObjectName("AcquisitionDock");
     acquisitionPanel_ = new AcquisitionPanel(camera_.get(), canvas_.get(), this);
-    acquisitionDock_->setWidget(acquisitionPanel_);
+    acquisitionDock_->setWidget(makeDockScrollArea(acquisitionPanel_));
     addDockWidget(Qt::RightDockWidgetArea, acquisitionDock_);
 
     connect(acquisitionPanel_, &AcquisitionPanel::started, this, &MainWindow::onAcquisitionStarted);
@@ -385,18 +410,50 @@ void MainWindow::saveSettings() {
 }
 
 void MainWindow::onNewProject() {
-    // Stop pipeline if running
+    // Confirm if there are captured tiles (unsaved data)
+    bool hasTiles = !pyramid_->isEmpty();
+    if (hasTiles) {
+        auto reply = QMessageBox::question(this, "New Project",
+            QString("Dự án hiện tại có %1 tile chưa lưu.\n\nBạn có chắc muốn tạo dự án mới không?")
+                .arg(pyramid_->tileCount()),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (reply != QMessageBox::Yes) return;
+    }
+
+    // Stop scanning if in progress
+    if (isAcquiring_) {
+        acquisitionPanel_->stopScanning();
+    }
+
+    // Stop pipeline before clearing data
     if (pipeline_ && pipeline_->isRunning()) {
         pipeline_->stop();
     }
 
+    // Clear all project data
     currentProjectPath_.clear();
+    isAcquiring_ = false;
+    lastScanPos_ = {0, 0};
     canvas_ = std::make_unique<wsi::StitchingCanvas>();
     pyramid_->clear();
     imageViewer_->clear();
     scanningCanvas_->clear();
     glRenderer_->clear();
-    statusLabel_->setText("New project created");
+    glRenderer_->setFollowCamera(true);
+
+    // Switch to GL renderer and restart pipeline in preview-only mode
+    centralStack_->setCurrentIndex(2);
+    if (camera_->isOpen()) {
+        wsi::PipelineConfig cfg = acquisitionPanel_->toPipelineConfig();
+        if (calibration_.isValid()) cfg.enableFlatField = true;
+        pipeline_->setConfig(cfg);
+        pipeline_->setStitchingEnabled(false);
+        pipeline_->resetSession();
+        pipeline_->start(camera_.get());
+        statusLabel_->setText("New project — camera preview active");
+    } else {
+        statusLabel_->setText("New project created");
+    }
 }
 
 void MainWindow::onOpenProject() {
@@ -488,13 +545,13 @@ void MainWindow::onSaveProject() {
 }
 
 void MainWindow::onImportLandingMed() {
-    QString folderPath = QFileDialog::getExistingDirectory(this, "Import LandingMed Folder",
+    QString folderPath = QFileDialog::getExistingDirectory(this, "Import Folder",
         QString(), QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
 
     if (folderPath.isEmpty()) return;
 
     // Show progress dialog
-    statusLabel_->setText("Importing LandingMed data...");
+    statusLabel_->setText("Importing data...");
     progressBar_->setVisible(true);
     progressBar_->setRange(0, 100);
     progressBar_->setValue(0);
@@ -522,17 +579,38 @@ void MainWindow::onImportLandingMed() {
         // Update preview
         cv::Mat preview = canvas_->exportLevel(0);
         if (!preview.empty()) {
+            // ── Fill thin black seam lines between tiles ──────────────────
+            // Pixel ≤3 brightness = canvas gaps / tile-boundary vignetting.
+            // Dilate neighbouring content into those near-zero pixels so
+            // seam lines disappear without affecting real tissue structure.
+            {
+                cv::Mat gray;
+                cv::cvtColor(preview, gray, cv::COLOR_BGR2GRAY);
+                cv::Mat seamMask;
+                cv::threshold(gray, seamMask, 3, 255, cv::THRESH_BINARY_INV);
+                if (cv::countNonZero(seamMask) > 0) {
+                    cv::Mat filled;
+                    cv::dilate(preview, filled,
+                               cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3)));
+                    filled.copyTo(preview, seamMask);
+                }
+            }
+            // ─────────────────────────────────────────────────────────────
+
             cv::Mat rgb;
             cv::cvtColor(preview, rgb, cv::COLOR_BGR2RGB);
             QImage qimg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
             imageViewer_->setImage(qimg.copy());
-            scanningCanvas_->setBackground(qimg.copy(), true);
+            scanningCanvas_->setGridVisible(false); // Hide tile-grid overlay for imported images
+            scanningCanvas_->setBackground(qimg.copy(), false); // Don't auto-fit yet; fit after widget is shown
+            centralStack_->setCurrentIndex(1); // Switch to scanning canvas to show imported image
+            scanningCanvas_->fitToWindow();    // Fit now that widget has correct dimensions
         }
 
         currentProjectPath_.clear();  // Mark as unsaved
     } else {
         QMessageBox::warning(this, "Import Error",
-            QString("Failed to import LandingMed folder:\n%1")
+            QString("Failed to import folder:\n%1")
             .arg(QString::fromStdString(importer.getLastError())));
         statusLabel_->setText("Import failed");
     }
@@ -574,15 +652,146 @@ void MainWindow::onCalibration() {
 }
 
 void MainWindow::onAbout() {
-    QMessageBox::about(this, "About ABT Scanner",
-        "<div style='text-align:center;'>"
-        "<h2 style='color: #b0b8c0;'>ABT Scanner</h2>"
-        "<p style='font-size:13px; color:#a0a0a0;'>Whole Slide Imaging</p>"
-        "<p style='font-size:11px;'>Version 2.0.0</p>"
-        "<hr style='border: 1px solid #3a3c44;'>"
-        "<p>A manual whole slide imaging system<br>for digital pathology.</p>"
-        "<p style='font-size:10px; color:#808080;'>Built with Qt 6 &bull; OpenCV &bull; OpenGL</p>"
-        "</div>");
+    QMessageBox box(this);
+    box.setWindowTitle("Giới thiệu / About  –  ABT Scanner");
+    box.setTextFormat(Qt::RichText);
+    box.setText(
+        "<div style='min-width:420px; font-family:Segoe UI,Arial,sans-serif;'>"
+
+        // ── Logo / tên sản phẩm ──────────────────────────────────
+        "<div style='text-align:center; padding:12px 0 6px 0;'>"
+        "<span style='display:inline-block; background:#1a6a8a; color:#ffffff;"
+        "             border-radius:28px; width:56px; height:56px; line-height:56px;"
+        "             font-size:18px; font-weight:bold; letter-spacing:1px;'>ABT</span>"
+        "<h2 style='margin:8px 0 2px 0; color:#c8d8e8; font-size:20px;'>ABT Scanner</h2>"
+        "<p style='margin:0; color:#7090a0; font-size:12px; letter-spacing:2px;'>"
+        "IMAGING SOLUTIONS</p>"
+        "</div>"
+
+        "<hr style='border:none; border-top:1px solid #2e3a44; margin:10px 0;'>"
+
+        // ── Bảng thông tin nhãn ─────────────────────────────────
+        "<table style='width:100%; font-size:12px; border-collapse:collapse;'>"
+
+        "<tr><td style='color:#7a9aaa; padding:3px 8px; white-space:nowrap;'>"
+        "Tên sản phẩm</td>"
+        "<td style='color:#d0dce8; padding:3px 4px;'>ABT Scanner</td></tr>"
+
+        "<tr><td style='color:#7a9aaa; padding:3px 8px; white-space:nowrap;'>"
+        "Mã sản phẩm</td>"
+        "<td style='color:#d0dce8; padding:3px 4px;'>ABT-WSI-2000</td></tr>"
+
+        "<tr><td style='color:#7a9aaa; padding:3px 8px; white-space:nowrap;'>"
+        "Số phiên bản</td>"
+        "<td style='color:#d0dce8; padding:3px 4px;'>"  
+        "<b style='color:#4fc3f7;'>2.0.0</b></td></tr>"
+
+        "<tr><td style='color:#7a9aaa; padding:3px 8px; white-space:nowrap;'>"
+        "Nhà phát hành</td>"
+        "<td style='color:#d0dce8; padding:3px 4px;'>"
+        "CÔNG TY TNHH GIẢI PHÁP Y SINH ABT</td></tr>"
+
+        "<tr><td style='color:#7a9aaa; padding:3px 8px; white-space:nowrap;'>"
+        "Bản quyền</td>"
+        "<td style='color:#d0dce8; padding:3px 4px;'>"
+        "&copy; 2025&ndash;2026 CÔNG TY TNHH GIẢI PHÁP Y SINH ABT</td></tr>"
+
+        "<tr><td style='color:#7a9aaa; padding:3px 8px; white-space:nowrap;'>"
+        "Website</td>"
+        "<td style='color:#d0dce8; padding:3px 4px;'>"
+        "<a href='https://abtvn.com/' style='color:#4fc3f7; text-decoration:none;'>"
+        "abtvn.com</a></td></tr>"
+
+        "</table>"
+
+        "<hr style='border:none; border-top:1px solid #2e3a44; margin:10px 0;'>"
+
+        // ── Cấu hình cài đặt ────────────────────────────────────
+        "<p style='color:#7a9aaa; font-size:11px; margin:4px 8px 2px 8px;'>"
+        "<b>Cấu hình cài đặt tối thiểu</b></p>"
+        "<table style='width:100%; font-size:11px; color:#b0bcc8; border-collapse:collapse;'>"
+
+        "<tr><td style='padding:2px 8px; color:#6a8a9a;'>Hệ điều hành</td>"
+        "<td style='padding:2px 4px;'>Windows 10 / 11 (64-bit)</td></tr>"
+
+        "<tr><td style='padding:2px 8px; color:#6a8a9a;'>CPU</td>"
+        "<td style='padding:2px 4px;'>Intel Core i5 thế hệ 8 trở lên</td></tr>"
+
+        "<tr><td style='padding:2px 8px; color:#6a8a9a;'>RAM</td>"
+        "<td style='padding:2px 4px;'>8 GB (khuyến nghị 16 GB)</td></tr>"
+
+        "<tr><td style='padding:2px 8px; color:#6a8a9a;'>Màn hình</td>"
+        "<td style='padding:2px 4px;'>1920 &times; 1080, 60 Hz</td></tr>"
+
+        "<tr><td style='padding:2px 8px; color:#6a8a9a;'>Camera</td>"
+        "<td style='padding:2px 4px;'>USB 3.0 / GigE (UVC tương thích)</td></tr>"
+
+        "<tr><td style='padding:2px 8px; color:#6a8a9a;'>Lưu trữ</td>"
+        "<td style='padding:2px 4px;'>500 MB trống (dữ liệu scan tùy kích thước)</td></tr>"
+
+        "</table>"
+
+        "<hr style='border:none; border-top:1px solid #2e3a44; margin:10px 0;'>"
+
+        // ── Mô tả & thư viện ────────────────────────────────────
+        "<p style='font-size:11px; color:#8090a0; margin:4px 8px; line-height:1.5;'>"
+        "Phần mềm chụp tiêu bản toàn trường (Whole Slide Imaging) dùng cho "
+        "giải phẫu bệnh kỹ thuật số, hỗ trợ ghép ảnh tự động và xuất ảnh "
+        "định dạng BigTIFF / SVS."
+        "</p>"
+        "<p style='font-size:10px; color:#506070; margin:4px 8px;'>"
+        "Powered by &nbsp;"
+        "<b>Qt 6</b> &bull; <b>OpenCV</b> &bull; <b>OpenGL</b>"
+        "</p>"
+
+        "</div>"
+    );
+
+    // Enable clickable external links inside the rich-text label
+    if (auto* lbl = box.findChild<QLabel*>())
+        lbl->setOpenExternalLinks(true);
+
+    // Style the QMessageBox to match dark theme
+    box.setStyleSheet(
+        "QMessageBox { background-color: #1c2128; }"
+        "QLabel       { color: #c8d8e8; }"
+        "QPushButton  { background:#263040; color:#c8d8e8; border:1px solid #3a4c5c;"
+        "               border-radius:4px; padding:5px 18px; min-width:70px; }"
+        "QPushButton:hover { background:#2e4050; }"
+    );
+
+    box.exec();
+}
+
+void MainWindow::onHelpContent() {
+    // Search order: PDF first, then HTML; beside exe, then docs/, then Help/
+    const QStringList candidates = {
+        QCoreApplication::applicationDirPath() + "/ABT_Scanner_HDSD.pdf",
+        QCoreApplication::applicationDirPath() + "/ABT_Scanner_HDSD.html",
+        QCoreApplication::applicationDirPath() + "/docs/ABT_Scanner_HDSD.pdf",
+        QCoreApplication::applicationDirPath() + "/docs/ABT_Scanner_HDSD.html",
+        QCoreApplication::applicationDirPath() + "/Help/ABT_Scanner_HDSD.pdf",
+        QCoreApplication::applicationDirPath() + "/Help/ABT_Scanner_HDSD.html",
+    };
+
+    for (const QString& path : candidates) {
+        if (QFileInfo::exists(path)) {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+            return;
+        }
+    }
+
+    // File not found – inform the user
+    QMessageBox::information(
+        this,
+        "Hướng dẫn sử dụng",
+        "Không tìm thấy file hướng dẫn sử dụng.\n\n"
+        "Vui lòng đặt file ABT_Scanner_HDSD.pdf (hoặc .html)\n"
+        "vào một trong các thư mục sau:\n\n"
+        "  • " + QCoreApplication::applicationDirPath() + "\n"
+        "  • " + QCoreApplication::applicationDirPath() + "/docs\n"
+        "  • " + QCoreApplication::applicationDirPath() + "/Help"
+    );
 }
 
 void MainWindow::onCameraConnected() {
@@ -600,6 +809,10 @@ void MainWindow::onCameraConnected() {
 
     // Switch to GL renderer immediately for live preview
     centralStack_->setCurrentIndex(2);
+
+    // Reset view and pipeline state — mirrors onAcquisitionReset so the
+    // initial live-preview always looks the same as after clicking Reset.
+    glRenderer_->clear();
     glRenderer_->setFollowCamera(true);
 
     // Start pipeline in preview-only mode (no tile insertion)
@@ -608,6 +821,7 @@ void MainWindow::onCameraConnected() {
         if (calibration_.isValid()) cfg.enableFlatField = true;
         pipeline_->setConfig(cfg);
         pipeline_->setStitchingEnabled(false);
+        pipeline_->resetSession();   // Reset FOV cache & tracking — same as Reset button
         pipeline_->start(camera_.get());
     }
 }
@@ -756,6 +970,10 @@ void MainWindow::onPipelineStatusUpdated(wsi::PipelineStatus status) {
 }
 
 void MainWindow::onPipelineLiveFrame(cv::Mat frame, double worldX, double worldY, double worldW, double worldH, double blurScore) {
+    // Apply WB/brightness/sharpness from CameraPreview so scan canvas matches preview color
+    if (cameraPreview_) {
+        frame = cameraPreview_->applyDisplayProcessing(frame);
+    }
     glRenderer_->setLiveFrame(frame, worldX, worldY, worldW, worldH, blurScore);
 
     // Sync pipeline's detected FOV ROI to camera preview so both crop identically
@@ -847,168 +1065,22 @@ void MainWindow::onStageSettings() {
 }
 
 void MainWindow::onStartScan() {
-    // Initialize scan controller if not already done
-    if (!scanController_) {
-        // Create stage based on configuration
-        std::unique_ptr<wsi::StageInterface> stage;
+    // F5 = toggle Start/Stop scanning using the new StitcherPipeline system.
+    // The old ScanController (MockStage) path has been removed — it never moved
+    // the real stage and always reported "Scan Complete" with 0 tiles.
 
-#ifdef HAVE_SERIAL_PORT
-        if (stageConfigured_) {
-            // Use real GRBL stage
-            auto grblStage = std::make_unique<wsi::GrblStage>(
-                stageConfig_.serialPort, stageConfig_.baudRate);
-
-            // Apply configuration
-            grblStage->setStepsPerMm(
-                stageConfig_.axisX.stepsPerMm,
-                stageConfig_.axisY.stepsPerMm,
-                stageConfig_.axisZ.stepsPerMm);
-
-            grblStage->setLimits(wsi::StageLimits{
-                0, stageConfig_.axisX.travel,
-                0, stageConfig_.axisY.travel,
-                0, stageConfig_.axisZ.travel
-            });
-
-            grblStage->setSpeed(stageConfig_.axisX.maxSpeed, stageConfig_.axisZ.maxSpeed);
-
-            stage = std::move(grblStage);
-            statusLabel_->setText("Using GRBL stage on " +
-                QString::fromStdString(stageConfig_.serialPort));
-        } else
-#endif
-        {
-            // Use mock stage for testing
-            stage = std::make_unique<wsi::MockStage>();
-            statusLabel_->setText("Using mock stage (configure real stage in Tools > DIY Stage Settings)");
-        }
-
-        scanController_ = std::make_unique<wsi::ScanController>(std::move(stage));
-
-        // Configure scan settings
-        wsi::ScanConfig config;
-        config.overlap = 0.3;
-        config.tileSize = 512;
-        config.enableAutoFocus = true;
-        config.useSerpentine = true;
-        config.skipEmptyTiles = true;
-        config.enableRealTimeStitching = true;
-        scanController_->setConfig(config);
-
-        // Set camera and canvas
-        scanController_->setCamera(camera_.get());
-        scanController_->setCanvas(canvas_.get());
-
-        // Set callbacks
-        scanController_->setProgressCallback([this](int current, int total, const std::string& status) {
-            QMetaObject::invokeMethod(this, [this, current, total, status]() {
-                progressBar_->setVisible(true);
-                progressBar_->setRange(0, total);
-                progressBar_->setValue(current);
-                statusLabel_->setText(QString::fromStdString(status));
-            }, Qt::QueuedConnection);
-        });
-
-        scanController_->setPreviewCallback([this](const cv::Mat& preview) {
-            if (preview.empty()) return;
-            QMetaObject::invokeMethod(this, [this, preview]() {
-                cv::Mat rgb;
-                cv::cvtColor(preview, rgb, cv::COLOR_BGR2RGB);
-                QImage qimg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
-                scanningCanvas_->setBackground(qimg.copy(), true);
-            }, Qt::QueuedConnection);
-        });
-
-        if (!scanController_->initialize()) {
-            QMessageBox::warning(this, "Scan Init Failed",
-                "Failed to initialize stage controller.\n"
-                "Make sure the stage is connected and powered on.");
-            scanController_.reset();
-            return;
-        }
-    }
-
-    // Get preview image from camera
-    cv::Mat preview;
-    if (camera_) {
-        preview = camera_->getCurrentFrame();
-    }
-
-    if (preview.empty()) {
-        QMessageBox::warning(this, "No Preview",
-            "Cannot obtain preview image for ROI detection.\n"
-            "Make sure the camera is connected and capturing.");
+    if (!camera_->isOpen()) {
+        QMessageBox::warning(this, "Camera Not Connected",
+            "Please connect a camera before scanning.\n"
+            "Use the Camera panel on the left to connect.");
         return;
     }
 
-    // Detect ROI
-    statusLabel_->setText("Detecting tissue region...");
-    QApplication::processEvents();
-
-    if (!scanController_->detectROI(preview)) {
-        QMessageBox::warning(this, "ROI Detection Failed",
-            "Failed to detect region of interest.\n"
-            "Make sure there is visible tissue in the field of view.");
-        return;
+    if (isAcquiring_) {
+        // F5 while scanning → stop
+        acquisitionPanel_->stopScanning();
+    } else {
+        // F5 to start → delegate to acquisition panel (StitcherPipeline)
+        acquisitionPanel_->startScanning();
     }
-
-    // Plan scan path
-    if (!scanController_->planScanPath()) {
-        QMessageBox::warning(this, "Planning Failed", "Failed to plan scan path.");
-        return;
-    }
-
-    // Confirm with user
-    int tileCount = scanController_->getTileCount();
-    auto result = QMessageBox::question(this, "Start Scan",
-        QString("Ready to scan %1 tiles.\n\nProceed with automatic scanning?").arg(tileCount),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
-
-    if (result != QMessageBox::Yes) {
-        statusLabel_->setText("Scan cancelled");
-        return;
-    }
-
-    // Clear canvas and start scan
-    canvas_->clear();
-    isAcquiring_ = true;
-    centralStack_->setCurrentIndex(1); // Auto scan uses legacy canvas for now
-
-    // Run scan in background thread
-    QtConcurrent::run([this]() {
-        bool success = scanController_->runScan();
-
-        QMetaObject::invokeMethod(this, [this, success]() {
-            isAcquiring_ = false;
-            progressBar_->setVisible(false);
-
-            if (success) {
-                statusLabel_->setText(QString("Scan completed: %1 tiles")
-                    .arg(canvas_->getTileCount()));
-                QMessageBox::information(this, "Scan Complete",
-                    "Automatic scanning completed successfully.\n"
-                    "You can now export the result.");
-            } else {
-                auto status = scanController_->getStatus();
-                if (status == wsi::ScanStatus::Cancelled) {
-                    statusLabel_->setText("Scan cancelled");
-                } else {
-                    statusLabel_->setText("Scan failed: " +
-                        QString::fromStdString(scanController_->getStatusMessage()));
-                    QMessageBox::critical(this, "Scan Error",
-                        QString::fromStdString(scanController_->getStatusMessage()));
-                }
-            }
-
-            // Update preview with final result
-            cv::Mat result = canvas_->exportLevel(0);
-            if (!result.empty()) {
-                cv::Mat rgb;
-                cv::cvtColor(result, rgb, cv::COLOR_BGR2RGB);
-                QImage qimg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
-                imageViewer_->setImage(qimg.copy());
-                scanningCanvas_->setBackground(qimg.copy(), true);
-            }
-        }, Qt::QueuedConnection);
-    });
 }

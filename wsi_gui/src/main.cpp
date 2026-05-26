@@ -466,6 +466,15 @@ QTabWidget::pane {
     top: -1px;
 }
 
+/* ── Scroll Areas (dock panels) ── */
+QScrollArea {
+    background-color: transparent;
+    border: none;
+}
+QScrollArea > QWidget > QWidget {
+    background-color: transparent;
+}
+
 /* ── Labels ── */
 QLabel {
     color: #8b949e;

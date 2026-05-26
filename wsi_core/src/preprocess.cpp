@@ -530,22 +530,15 @@ cv::Rect detectCircularFOV(const cv::Mat& frame, int brightnessThreshold, int ma
         return cv::Rect();
     }
 
-    // Inscribed rectangle formula: for a circle of radius R and frame aspect
-    // ratio a = W/H, the largest inscribed rect preserving that ratio is:
-    //   w = 2R·a / √(1+a²),   h = 2R / √(1+a²)
-    // This ensures each corner is exactly on the circle boundary.
-    float a = static_cast<float>(frame.cols) / static_cast<float>(frame.rows);
-    float denom = std::sqrt(1.0f + a * a);
-    float rw = radius * a / denom;   // half-width
-    float rh = radius       / denom; // half-height
+    // Square crop: centered square inside the circular FOV.
+    // halfSide = radius * 0.5 → side = radius (= min(W,H)/2 of original frame).
+    // Smaller than the max inscribed square (R/√2 ≈ 0.707R) → cleaner, no vignette.
+    float halfSide = radius * 0.5f;
 
-    int x = static_cast<int>(center.x - rw) + marginPixels;
-    int y = static_cast<int>(center.y - rh) + marginPixels;
-    int w = static_cast<int>(2.0f * rw)     - 2 * marginPixels;
-    int h = static_cast<int>(2.0f * rh)     - 2 * marginPixels;
-    // extra horizontal crop (left + right), controlled separately
-    x += marginPixelsX;
-    w -= 2 * marginPixelsX;
+    int x = static_cast<int>(center.x - halfSide);
+    int y = static_cast<int>(center.y - halfSide);
+    int w = static_cast<int>(2.0f * halfSide);
+    int h = w;  // force square
 
     cv::Rect inscribed(x, y, w, h);
     // Clamp to frame bounds
@@ -571,19 +564,17 @@ cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThres
     cachedROI = detectCircularFOV(frame, brightnessThreshold, marginPixels, marginPixelsX);
 
     if (cachedROI.empty()) {
-        // Geometric fallback: inscribed rectangle based on sensor geometry
+        // Geometric fallback: small square centered in frame.
+        // Use radius*0.5 → side = min(cols,rows)/2, clean and compact.
         float cx = frame.cols / 2.0f;
         float cy = frame.rows / 2.0f;
         float radius = std::min(frame.cols, frame.rows) / 2.0f;
-        float a = static_cast<float>(frame.cols) / static_cast<float>(frame.rows);
-        float denom = std::sqrt(1.0f + a * a);
-        float rw = radius * a / denom;
-        float rh = radius       / denom;
+        float halfSide = radius * 0.5f;
 
-        int x = static_cast<int>(cx - rw) + marginPixels + marginPixelsX;
-        int y = static_cast<int>(cy - rh) + marginPixels;
-        int w = static_cast<int>(2.0f * rw) - 2 * (marginPixels + marginPixelsX);
-        int h = static_cast<int>(2.0f * rh) - 2 * marginPixels;
+        int x = static_cast<int>(cx - halfSide);
+        int y = static_cast<int>(cy - halfSide);
+        int w = static_cast<int>(2.0f * halfSide);
+        int h = w;  // force square
 
         cachedROI = cv::Rect(x, y, w, h) & cv::Rect(0, 0, frame.cols, frame.rows);
 
