@@ -10,6 +10,7 @@
 #include <QOpenGLVertexArrayObject>
 #include <QOpenGLTexture>
 #include <QTimer>
+#include <QLabel>
 #include <QPointF>
 #include <QElapsedTimer>
 #include <QMutex>
@@ -167,7 +168,7 @@ private:
     QMutex liveFrameMutex_;
 
     // View state
-    double zoom_ = 1.0;
+    double zoom_ = 0.25;
     QPointF pan_{0, 0};
     bool panning_ = false;
     QPoint lastMousePos_;
@@ -175,6 +176,8 @@ private:
     // Follow camera
     bool followCamera_ = true;
     bool hasInitialZoom_ = false;
+    QPointF followTarget_{0, 0};   // Smooth-follow target (world coords)
+    bool followAnimating_ = false; // True while EMA is converging toward followTarget_
 
     // Display options
     bool showGrid_ = true;
@@ -189,6 +192,10 @@ private:
     wsi::PipelineStatus lastStatus_;
     double blurScore_ = 0.0;
     double blurThreshold_ = 25.0;
+
+    // Status info label (QLabel overlay — avoids QPainter DPR blur on OpenGL)
+    QLabel* infoLabel_ = nullptr;
+    void updateInfoLabel();
 
     // Color correction uniforms (white balance + brightness)
     double ccGainR_ = 1.0, ccGainG_ = 1.0, ccGainB_ = 1.0;

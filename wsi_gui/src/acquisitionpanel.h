@@ -4,6 +4,8 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QDoubleSpinBox>
+#include <QGroupBox>
+#include <QCheckBox>
 #include <QSlider>
 #include <QProgressBar>
 #include <QLabel>
@@ -72,8 +74,9 @@ private slots:
 
 private:
     void setupUI();
+    void retranslateUi();
     void updateStatusDisplay(const QString& status, const QString& color = "white");
-    void configureForScanning();  // Configure camera for optimal scanning
+    void configureForScanning();
 
     wsi::CameraAcquisition* camera_;
     wsi::StitchingCanvas* canvas_;
@@ -83,11 +86,37 @@ private:
     QThread* workerThread_ = nullptr;
     StitchWorker* worker_ = nullptr;
 
+    // Group boxes (needed for retranslation)
+    QGroupBox* settingsGroup_;
+    QGroupBox* postProcessGroup_;
+    QGroupBox* controlGroup_;
+    QGroupBox* statusGroup_;
+
+    // Form-row labels (needed for retranslation)
+    QLabel* blurThresholdLbl_;
+    QLabel* minMovementLbl_;
+    QLabel* maxMovementLbl_;
+    QLabel* minMatchesLbl_;
+    QLabel* brightnessLbl_;
+    QLabel* contrastLbl_;
+    QLabel* saturationLbl_;
+    QLabel* statusRowLbl_;
+    QLabel* blurScoreRowLbl_;
+    QLabel* movementRowLbl_;
+    QLabel* matchesRowLbl_;
+    QLabel* positionRowLbl_;
+    QLabel* tilesCapturedRowLbl_;
+
     // UI elements - Settings
     QDoubleSpinBox* blurThreshold_;
     QDoubleSpinBox* minMovement_;
     QDoubleSpinBox* maxMovement_;
     QSpinBox* minMatches_;
+    // Grid snap
+    QCheckBox*      gridSnapCheck_;
+    QDoubleSpinBox* gridOverlapSpin_;
+    QLabel*         gridSnapLbl_;
+    QLabel*         gridOverlapLbl_;
 
     // UI elements - Post-processing
     QSlider* brightnessSlider_;

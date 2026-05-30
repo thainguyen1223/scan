@@ -1,4 +1,5 @@
 #include "camerapreview.h"
+#include "language_manager.h"
 #include <camera_acquisition.h>
 #ifdef HAVE_TOUPCAM
 #include <toupcam_acquisition.h>
@@ -32,9 +33,9 @@ CameraPreview::CameraPreview(wsi::CameraAcquisition* camera, QWidget* parent)
             this, &CameraPreview::onDeviceEnumerationFinished);
 
     // Don't auto-detect cameras on startup - user clicks Refresh when ready
-    deviceCombo_->addItem("Click Refresh to detect cameras");
+    deviceCombo_->addItem(LM_TR("Nhấn Làm mới để phát hiện camera", "Click Refresh to detect cameras"));
     connectBtn_->setEnabled(false);
-    statusLabel_->setText("Status: Click Refresh to scan for cameras");
+    statusLabel_->setText(LM_TR("Trạng thái: Nhấn Làm mới để tìm camera", "Status: Click Refresh to scan for cameras"));
 }
 
 CameraPreview::~CameraPreview() {
@@ -45,12 +46,12 @@ void CameraPreview::setupUI() {
     auto* layout = new QVBoxLayout(this);
 
     // Device selection
-    auto* deviceGroup = new QGroupBox("Camera Device");
-    auto* deviceLayout = new QVBoxLayout(deviceGroup);
+    deviceGroup_ = new QGroupBox();
+    auto* deviceLayout = new QVBoxLayout(deviceGroup_);
 
     auto* deviceRow = new QHBoxLayout();
     deviceCombo_ = new QComboBox();
-    refreshBtn_ = new QPushButton("Refresh");
+    refreshBtn_ = new QPushButton(tr("Làm mới"));
     deviceRow->addWidget(deviceCombo_, 1);
     deviceRow->addWidget(refreshBtn_);
     deviceLayout->addLayout(deviceRow);
@@ -59,35 +60,33 @@ void CameraPreview::setupUI() {
     deviceLayout->addWidget(resolutionCombo_);
 
     // High FPS mode checkbox
-    highFpsCheck_ = new QCheckBox("High FPS Mode (60fps)");
-    highFpsCheck_->setToolTip("Use lower resolution for higher frame rate (60fps).\nBest for smooth scanning.");
-    highFpsCheck_->setChecked(true);  // Default ON for smooth scanning
+    highFpsCheck_ = new QCheckBox();
+    highFpsCheck_->setChecked(true);
     deviceLayout->addWidget(highFpsCheck_);
 
     auto* btnRow = new QHBoxLayout();
-    connectBtn_ = new QPushButton("Connect");
+    connectBtn_ = new QPushButton();
     connectBtn_->setProperty("cssClass", "primary");
     connectBtn_->setMinimumHeight(32);
 
     btnRow->addWidget(connectBtn_);
     deviceLayout->addLayout(btnRow);
 
-    layout->addWidget(deviceGroup);
+    layout->addWidget(deviceGroup_);
 
     // Preview area
-    auto* previewGroup = new QGroupBox("Live Preview");
-    auto* previewLayout = new QVBoxLayout(previewGroup);
+    previewGroup_ = new QGroupBox();
+    auto* previewLayout = new QVBoxLayout(previewGroup_);
 
     previewLabel_ = new QLabel();
     previewLabel_->setMinimumSize(320, 240);
     previewLabel_->setAlignment(Qt::AlignCenter);
     previewLabel_->setStyleSheet("background-color: #0d1117; border: 1px solid #21262d; border-radius: 6px;");
-    previewLabel_->setText("No camera connected");
     previewLayout->addWidget(previewLabel_);
 
     // Status row with FPS
     auto* statusRow = new QHBoxLayout();
-    statusLabel_ = new QLabel("Status: Disconnected");
+    statusLabel_ = new QLabel();
     fpsLabel_ = new QLabel("FPS: --");
     fpsLabel_->setStyleSheet("color: #80a880; font-weight: bold;");
     statusRow->addWidget(statusLabel_);
@@ -108,7 +107,11 @@ void CameraPreview::setupUI() {
     previewLayout->addWidget(histogram_);
 
 
-    layout->addWidget(previewGroup, 1);
+    layout->addWidget(previewGroup_, 1);
+
+    // Apply translations and register for future language switches
+    retranslateUi();
+    LanguageManager::instance().addCallback([this]() { retranslateUi(); });
 
     // Connections
     connect(refreshBtn_, &QPushButton::clicked, this, &CameraPreview::onRefreshDevices);
@@ -125,6 +128,32 @@ void CameraPreview::setupUI() {
             this, &CameraPreview::onResolutionChanged);
     connect(highFpsCheck_, &QCheckBox::toggled, this, &CameraPreview::onHighFpsToggled);
 
+}
+
+void CameraPreview::retranslateUi() {
+    deviceGroup_->setTitle( LM_TR("Thiết bị camera",  "Camera Device"));
+    previewGroup_->setTitle(LM_TR("Xem trực tiếp",    "Live Preview"));
+    refreshBtn_->setText(   LM_TR("Làm mới",           "Refresh"));
+    highFpsCheck_->setText( LM_TR("Chế độ FPS cao (60fps)", "High FPS Mode (60fps)"));
+    highFpsCheck_->setToolTip(
+        LM_TR("Dùng độ phân giải thấp hơn để đạt tốc độ khung hình cao (60fps).\nTốt nhất cho quét mượt mà.",
+              "Use lower resolution for higher frame rate (60fps).\nBest for smooth scanning."));
+
+    if (!isConnected_) {
+        connectBtn_->setText(LM_TR("Kết nối", "Connect"));
+        previewLabel_->setText(LM_TR("Chưa kết nối camera", "No camera connected"));
+        if (cachedDevices_.empty() && deviceCombo_->count() <= 1) {
+            deviceCombo_->setItemText(0, LM_TR("Nhấn Làm mới để phát hiện camera", "Click Refresh to detect cameras"));
+            statusLabel_->setText(LM_TR("Trạng thái: Nhấn Làm mới để tìm camera", "Status: Click Refresh to scan for cameras"));
+        } else {
+            statusLabel_->setText(LM_TR("Trạng thái: Ngắt kết nối", "Status: Disconnected"));
+        }
+    } else {
+        connectBtn_->setText(LM_TR("Ngắt kết nối", "Disconnect"));
+        connectBtn_->setProperty("cssClass", "danger");
+        connectBtn_->style()->unpolish(connectBtn_);
+        connectBtn_->style()->polish(connectBtn_);
+    }
 }
 
 void CameraPreview::onHighFpsToggled(bool enabled) {
@@ -155,10 +184,10 @@ void CameraPreview::updateDeviceListAsync() {
 
     isEnumerating_ = true;
     deviceCombo_->clear();
-    deviceCombo_->addItem("Scanning for cameras...");
+    deviceCombo_->addItem(LM_TR("Đang tìm camera...", "Scanning for cameras..."));
     connectBtn_->setEnabled(false);
     refreshBtn_->setEnabled(false);
-    statusLabel_->setText("Status: Detecting cameras...");
+    statusLabel_->setText(LM_TR("Trạng thái: Đang phát hiện camera...", "Status: Detecting cameras..."));
 
     // Run enumeration in background thread
     QFuture<std::vector<wsi::CameraDevice>> future = QtConcurrent::run([]() {
@@ -201,12 +230,12 @@ void CameraPreview::onDeviceEnumerationFinished() {
     }
 
     if (cachedDevices_.empty()) {
-        deviceCombo_->addItem("No cameras found");
+        deviceCombo_->addItem(LM_TR("Không tìm thấy camera", "No cameras found"));
         connectBtn_->setEnabled(false);
-        statusLabel_->setText("Status: No cameras detected");
+        statusLabel_->setText(LM_TR("Trạng thái: Không phát hiện được camera", "Status: No cameras detected"));
     } else {
         connectBtn_->setEnabled(true);
-        statusLabel_->setText("Status: Ready");
+        statusLabel_->setText(LM_TR("Trạng thái: Sẵn sàng", "Status: Ready"));
         updateResolutionList();
     }
 }
@@ -273,7 +302,7 @@ void CameraPreview::updateResolutionList() {
     {
         // DirectShow or fallback - just show common resolutions
         std::cout << "DirectShow device, using standard resolutions" << std::endl;
-        resolutionCombo_->addItem("Default (auto)");
+        resolutionCombo_->addItem(LM_TR("Mặc định (tự động)", "Default (auto)"));
         resolutionCombo_->addItem("640x480");
         resolutionCombo_->addItem("1280x720");
         resolutionCombo_->addItem("1920x1080");
@@ -324,7 +353,7 @@ void CameraPreview::connectCamera() {
         }
 
         isConnected_ = true;
-        connectBtn_->setText("Disconnect");
+        connectBtn_->setText(LM_TR("Ngắt kết nối", "Disconnect"));
         connectBtn_->setProperty("cssClass", "danger");
         connectBtn_->style()->unpolish(connectBtn_);
         connectBtn_->style()->polish(connectBtn_);
@@ -337,7 +366,7 @@ void CameraPreview::connectCamera() {
             backendInfo = " [ToupCam]";
         }
 #endif
-        statusLabel_->setText(QString("Connected: %1x%2%3")
+        statusLabel_->setText(LM_TR("Đã kết nối: %1x%2%3", "Connected: %1x%2%3")
             .arg(format.width)
             .arg(format.height)
             .arg(backendInfo));
@@ -348,7 +377,7 @@ void CameraPreview::connectCamera() {
 
         emit connected();
     } else {
-        statusLabel_->setText("Failed to connect");
+        statusLabel_->setText(LM_TR("Kết nối thất bại", "Failed to connect"));
     }
 }
 
@@ -358,12 +387,12 @@ void CameraPreview::disconnectCamera() {
 
     fovROI_ = cv::Rect();  // reset so it's re-detected on next connect
     isConnected_ = false;
-    connectBtn_->setText("Connect");
+    connectBtn_->setText(LM_TR("Kết nối", "Connect"));
     connectBtn_->setProperty("cssClass", "primary");
     connectBtn_->style()->unpolish(connectBtn_);
     connectBtn_->style()->polish(connectBtn_);
-    statusLabel_->setText("Disconnected");
-    previewLabel_->setText("No camera connected");
+    statusLabel_->setText(LM_TR("Ngắt kết nối", "Disconnected"));
+    previewLabel_->setText(LM_TR("Chưa kết nối camera", "No camera connected"));
 
     emit disconnected();
 }
@@ -400,14 +429,13 @@ void CameraPreview::updatePreview() {
             cv::addWeighted(display, 1.0 + sharpenStrength_, blurred, -sharpenStrength_, 0, display);
         }
 
-        // Detect FOV ROI (cached after first frame) and crop for signal/histogram
-        cv::Mat cropped = wsi::cropToFOV(display, fovROI_);
+        // Full frame — no FOV crop; use display frame directly for histogram
+        cv::Mat cropped = display;
+        fovROI_ = cv::Rect(0, 0, display.cols, display.rows);
 
-        // Show full frame in preview with green rectangle overlay marking the FOV crop area
+        // Show full frame in preview with green rectangle marking full sensor area
         cv::Mat previewFrame = display.clone();
-        if (!fovROI_.empty()) {
-            cv::rectangle(previewFrame, fovROI_, cv::Scalar(0, 255, 0), 2);
-        }
+        cv::rectangle(previewFrame, fovROI_, cv::Scalar(0, 255, 0), 2);
 
         QImage img = matToQImage(previewFrame);
         QPixmap pixmap = QPixmap::fromImage(img);

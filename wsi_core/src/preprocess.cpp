@@ -252,9 +252,11 @@ cv::Mat unsharpMask(const cv::Mat& input, double sigma, double amount, int thres
 }
 
 cv::Mat sharpenForScan(const cv::Mat& input) {
-    // Single-pass unsharp mask — fast enough for 60fps real-time scanning.
-    // Stronger amount (0.6) compensates for only one pass.
-    return unsharpMask(input, 1.2, 0.6, 2);
+    // Light unsharp mask — sigma=0.8 (fine detail only), amount=0.35.
+    // Reduced from (1.2, 0.6) to avoid amplifying 5-10px alignment drift
+    // artifacts at tile seam zones; the feather blending hides seams better
+    // when there is no over-sharpening creating halos at edges.
+    return unsharpMask(input, 0.8, 0.35, 2);
 }
 
 cv::Mat sharpenForExport(const cv::Mat& input) {
@@ -549,42 +551,13 @@ cv::Rect detectCircularFOV(const cv::Mat& frame, int brightnessThreshold, int ma
     return inscribed;
 }
 
-cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int brightnessThreshold, int marginPixels, int marginPixelsX) {
+cv::Mat cropToFOV(const cv::Mat& frame, cv::Rect& cachedROI, int /*brightnessThreshold*/, int /*marginPixels*/, int /*marginPixelsX*/) {
     if (frame.empty()) return frame;
 
-    // Fast path: use cached ROI if available and valid for this frame size
-    if (!cachedROI.empty() &&
-        cachedROI.x >= 0 && cachedROI.y >= 0 &&
-        cachedROI.x + cachedROI.width <= frame.cols &&
-        cachedROI.y + cachedROI.height <= frame.rows) {
-        return frame(cachedROI);
-    }
-
-    // Try contour-based detection first
-    cachedROI = detectCircularFOV(frame, brightnessThreshold, marginPixels, marginPixelsX);
-
-    if (cachedROI.empty()) {
-        // Geometric fallback: small square centered in frame.
-        // Use radius*0.5 → side = min(cols,rows)/2, clean and compact.
-        float cx = frame.cols / 2.0f;
-        float cy = frame.rows / 2.0f;
-        float radius = std::min(frame.cols, frame.rows) / 2.0f;
-        float halfSide = radius * 0.5f;
-
-        int x = static_cast<int>(cx - halfSide);
-        int y = static_cast<int>(cy - halfSide);
-        int w = static_cast<int>(2.0f * halfSide);
-        int h = w;  // force square
-
-        cachedROI = cv::Rect(x, y, w, h) & cv::Rect(0, 0, frame.cols, frame.rows);
-
-        if (cachedROI.width < 100 || cachedROI.height < 100)
-            cachedROI = cv::Rect();
-    }
-
-    if (cachedROI.empty()) return frame;
-
-    return frame(cachedROI);
+    // No FOV crop — use full sensor frame as-is.
+    // The entire camera image is the tile; no circular aperture masking needed.
+    cachedROI = cv::Rect(0, 0, frame.cols, frame.rows);
+    return frame;
 }
 
 cv::Mat generateCircularFOVMask(cv::Size frameSize, int /*softBorder*/) {

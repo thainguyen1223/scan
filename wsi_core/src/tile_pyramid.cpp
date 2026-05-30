@@ -131,7 +131,8 @@ void TilePyramid::blendIntoTile(cv::Mat& tile, const cv::Mat& source,
     }
 }
 
-std::vector<TileCoord> TilePyramid::insertIntoLevel0(const cv::Mat& image, int worldX, int worldY) {
+std::vector<TileCoord> TilePyramid::insertIntoLevel0(const cv::Mat& image, int worldX, int worldY,
+                                                      double blurScore) {
     std::vector<TileCoord> modified;
 
     int startCol = worldX / TILE_SIZE;
@@ -176,6 +177,11 @@ std::vector<TileCoord> TilePyramid::insertIntoLevel0(const cv::Mat& image, int w
             int intH = intEndY - intStartY;
             if (intW <= 0 || intH <= 0) continue;
 
+            // Only write tiles that are FULLY covered by the frame.
+            // Tiles at the frame boundary (partially covered) produce black
+            // borders that leave visible gaps in the scan output.
+            if (intW < TILE_SIZE || intH < TILE_SIZE) continue;
+
             int srcX = intStartX - worldX;
             int srcY = intStartY - worldY;
             int dstX = intStartX - tileWorldX;
@@ -184,9 +190,29 @@ std::vector<TileCoord> TilePyramid::insertIntoLevel0(const cv::Mat& image, int w
             if (srcX < 0 || srcY < 0 || srcX + intW > image.cols || srcY + intH > image.rows) continue;
             if (dstX < 0 || dstY < 0 || dstX + intW > TILE_SIZE || dstY + intH > TILE_SIZE) continue;
 
+            // If an existing tile was captured with a sharper frame, skip this tile.
+            // blurScore == 0.0 means the caller didn't supply a score → always write.
+            if (blurScore > 0.0) {
+                uint64_t ck = encodeKey(col, row);
+                auto existIt = levels_[0].find(ck);
+                if (existIt != levels_[0].end() && blurScore <= existIt->second.blurScore)
+                    continue;
+            }
+
             TileData& td = getOrCreateTile(0, col, row);
             if (td.pixels.empty())
                 td.pixels = cv::Mat::zeros(TILE_SIZE, TILE_SIZE, CV_8UC3);
+
+            // Replacing an existing tile with a sharper frame: direct copy for best quality
+            // (no blending — we want the clean, unblended sharpest capture at this position).
+            if (blurScore > 0.0 && td.blurScore > 0.0 && blurScore > td.blurScore) {
+                image(cv::Rect(srcX, srcY, intW, intH))
+                    .copyTo(td.pixels(cv::Rect(dstX, dstY, intW, intH)));
+                td.blurScore = blurScore;
+                td.dirty = true;
+                modified.push_back({0, col, row});
+                continue;
+            }
 
             cv::Mat srcRegion = image(cv::Rect(srcX, srcY, intW, intH));
             cv::Mat maskRegion = combinedMask(cv::Rect(srcX, srcY, intW, intH));
@@ -204,10 +230,14 @@ std::vector<TileCoord> TilePyramid::insertIntoLevel0(const cv::Mat& image, int w
                     bool dstEmpty = (dp[i] == 0 && dp[i+1] == 0 && dp[i+2] == 0);
 
                     if (dstEmpty || alpha > 0.99f) {
+                        // First write or fully-opaque center: hard copy for maximum sharpness.
+                        // The feather border handles edge transitions; the center must
+                        // never be degraded by repeated blending (prevents cumulative blur).
                         dp[i+0] = sp[i+0];
                         dp[i+1] = sp[i+1];
                         dp[i+2] = sp[i+2];
                     } else {
+                        // Feather zone: weighted blend for smooth edge transition
                         float ia = 1.0f - alpha;
                         dp[i+0] = static_cast<uchar>(sp[i+0] * alpha + dp[i+0] * ia);
                         dp[i+1] = static_cast<uchar>(sp[i+1] * alpha + dp[i+1] * ia);
@@ -216,6 +246,7 @@ std::vector<TileCoord> TilePyramid::insertIntoLevel0(const cv::Mat& image, int w
                 }
             }
 
+            if (blurScore > 0.0) td.blurScore = blurScore;
             td.dirty = true;
             modified.push_back({0, col, row});
         }
@@ -365,10 +396,82 @@ cv::Scalar TilePyramid::computeFrameGain(const cv::Mat& image, int worldX, int w
     return gain;
 }
 
-std::vector<TileCoord> TilePyramid::insertImage(const cv::Mat& image, int worldX, int worldY) {
+// ════════════════════════════════════════════════════════════════
+// Canvas Region Extraction (for canvas-anchor position correction)
+// ════════════════════════════════════════════════════════════════
+
+cv::Mat TilePyramid::getCanvasRegion(int worldX, int worldY, int width, int height) const {
+    cv::Mat region(height, width, CV_8UC3, cv::Scalar(0, 0, 0));
+    if (width <= 0 || height <= 0) return region;
+
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+
+    int startCol = worldX / TILE_SIZE;
+    int startRow = worldY / TILE_SIZE;
+    int endCol   = (worldX + width  - 1) / TILE_SIZE;
+    int endRow   = (worldY + height - 1) / TILE_SIZE;
+    if (worldX < 0) startCol = (worldX - TILE_SIZE + 1) / TILE_SIZE;
+    if (worldY < 0) startRow = (worldY - TILE_SIZE + 1) / TILE_SIZE;
+
+    for (int col = startCol; col <= endCol; ++col) {
+        for (int row = startRow; row <= endRow; ++row) {
+            uint64_t key = encodeKey(col, row);
+            auto it = levels_[0].find(key);
+            if (it == levels_[0].end() || it->second.pixels.empty()) continue;
+
+            int tileWorldX = col * TILE_SIZE;
+            int tileWorldY = row * TILE_SIZE;
+
+            int ix0 = std::max(tileWorldX, worldX);
+            int iy0 = std::max(tileWorldY, worldY);
+            int ix1 = std::min(tileWorldX + TILE_SIZE, worldX + width);
+            int iy1 = std::min(tileWorldY + TILE_SIZE, worldY + height);
+            int iw  = ix1 - ix0, ih = iy1 - iy0;
+            if (iw <= 0 || ih <= 0) continue;
+
+            int srcX = ix0 - tileWorldX, srcY = iy0 - tileWorldY;
+            int dstX = ix0 - worldX,     dstY = iy0 - worldY;
+
+            if (srcX < 0 || srcY < 0 || srcX + iw > TILE_SIZE || srcY + ih > TILE_SIZE) continue;
+            if (dstX < 0 || dstY < 0 || dstX + iw > width     || dstY + ih > height)   continue;
+
+            it->second.pixels(cv::Rect(srcX, srcY, iw, ih)).copyTo(
+                region(cv::Rect(dstX, dstY, iw, ih)));
+        }
+    }
+    return region;
+}
+
+float TilePyramid::getContentFraction(int worldX, int worldY, int width, int height) const {
+    if (width <= 0 || height <= 0) return 0.0f;
+
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+
+    int startCol = worldX / TILE_SIZE;
+    int startRow = worldY / TILE_SIZE;
+    int endCol   = (worldX + width  - 1) / TILE_SIZE;
+    int endRow   = (worldY + height - 1) / TILE_SIZE;
+    if (worldX < 0) startCol = (worldX - TILE_SIZE + 1) / TILE_SIZE;
+    if (worldY < 0) startRow = (worldY - TILE_SIZE + 1) / TILE_SIZE;
+
+    int total = 0, filled = 0;
+    for (int col = startCol; col <= endCol; ++col) {
+        for (int row = startRow; row <= endRow; ++row) {
+            ++total;
+            uint64_t key = encodeKey(col, row);
+            if (levels_[0].count(key)) ++filled;
+        }
+    }
+    return (total > 0) ? static_cast<float>(filled) / total : 0.0f;
+}
+
+// ════════════════════════════════════════════════════════════════
+
+std::vector<TileCoord> TilePyramid::insertImage(const cv::Mat& image, int worldX, int worldY,
+                                                double blurScore) {
     if (image.empty()) return {};
 
-    std::vector<TileCoord> allModified = insertIntoLevel0(image, worldX, worldY);
+    std::vector<TileCoord> allModified = insertIntoLevel0(image, worldX, worldY, blurScore);
 
     // Generate only first 2 pyramid levels during real-time scanning.
     // Higher levels (2–7) are generated on demand during export.
@@ -397,6 +500,19 @@ const cv::Mat& TilePyramid::getTile(int level, int col, int row) const {
     return emptyTile_;
 }
 
+cv::Mat TilePyramid::getTileCopy(int level, int col, int row) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+
+    if (level < 0 || level >= MAX_LEVELS) return cv::Mat();
+
+    uint64_t key = encodeKey(col, row);
+    auto it = levels_[level].find(key);
+    if (it != levels_[level].end() && !it->second.pixels.empty()) {
+        return it->second.pixels.clone();  // clone INSIDE the lock
+    }
+    return cv::Mat();
+}
+
 bool TilePyramid::hasTile(int level, int col, int row) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
 
@@ -415,13 +531,21 @@ std::vector<TileCoord> TilePyramid::queryVisible(
 
     int level = selectLevel(zoom);
 
+    // Fall back to the highest populated level when the ideal level has no tiles.
+    // During real-time scanning only levels 0–1 exist (REALTIME_LEVELS = 2), so
+    // zooming out past 0.5x would select level 2+ which is empty → blank canvas.
+    while (level > 0 && levels_[level].empty()) {
+        --level;
+    }
+
     // Scale factor from world coords to this level's tile coords
     int levelScale = 1 << level;  // 2^level
     int tileWorldSize = TILE_SIZE * levelScale;
 
-    // Viewport bounds in world coordinates
-    double halfW = viewportW / (2.0 * zoom);
-    double halfH = viewportH / (2.0 * zoom);
+    // viewportW/H are already in world coordinates (screen pixels / zoom),
+    // so just halve them — do NOT divide by zoom again.
+    double halfW = viewportW / 2.0;
+    double halfH = viewportH / 2.0;
     double minX = viewCenterX - halfW;
     double minY = viewCenterY - halfH;
     double maxX = viewCenterX + halfW;

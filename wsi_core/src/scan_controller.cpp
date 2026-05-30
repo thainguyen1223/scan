@@ -114,47 +114,39 @@ bool ScanController::planScanPath() {
 void ScanController::applySerpentineOrder() {
     if (tiles_.empty()) return;
 
-    // Group tiles by row
-    std::map<int, std::vector<ScanTile*>> rowGroups;
-    for (auto& tile : tiles_) {
-        rowGroups[tile.row].push_back(&tile);
+    // Group tiles by row — copy values, never store pointers into tiles_
+    // (pointers become dangling after tiles_ = std::move(ordered)).
+    std::map<int, std::vector<ScanTile>> rows;
+    for (const auto& tile : tiles_) {
+        rows[tile.row].push_back(tile);
     }
 
-    // Sort each row by column
-    for (auto& [row, rowTiles] : rowGroups) {
+    // Sort each row by physical column (ascending = left → right)
+    for (auto& [row, rowTiles] : rows) {
         std::sort(rowTiles.begin(), rowTiles.end(),
-            [](const ScanTile* a, const ScanTile* b) {
-                return a->col < b->col;
+            [](const ScanTile& a, const ScanTile& b) {
+                return a.col < b.col;   // physical grid column, matches stageX
             });
     }
 
-    // Rebuild tiles in serpentine order
-    std::vector<ScanTile> ordered;
-    ordered.reserve(tiles_.size());
+    // Rebuild in boustrophedon/snake order.
+    // std::map iterates keys ascending, so rows are processed top → bottom.
+    // Even rows (0-indexed ordinal): left → right
+    // Odd  rows (0-indexed ordinal): right → left
+    tiles_.clear();
+    tiles_.reserve(rows.size() * (rows.empty() ? 1 : rows.begin()->second.size()));
 
-    bool reverseRow = false;
-    std::vector<int> sortedRows;
-    for (const auto& [row, _] : rowGroups) {
-        sortedRows.push_back(row);
-    }
-    std::sort(sortedRows.begin(), sortedRows.end());
-
-    for (int row : sortedRows) {
-        auto& rowTiles = rowGroups[row];
-        if (reverseRow) {
-            // Reverse direction for odd rows
-            for (auto it = rowTiles.rbegin(); it != rowTiles.rend(); ++it) {
-                ordered.push_back(**it);
-            }
+    bool forward = true;
+    for (auto& [row, rowTiles] : rows) {
+        if (forward) {
+            for (auto& tile : rowTiles)
+                tiles_.push_back(tile);
         } else {
-            for (auto* tile : rowTiles) {
-                ordered.push_back(*tile);
-            }
+            for (auto it = rowTiles.rbegin(); it != rowTiles.rend(); ++it)
+                tiles_.push_back(*it);
         }
-        reverseRow = !reverseRow;
+        forward = !forward;
     }
-
-    tiles_ = std::move(ordered);
 }
 
 cv::Mat ScanController::generateScanPreview(const cv::Mat& background) {

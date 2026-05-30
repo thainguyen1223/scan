@@ -28,60 +28,63 @@ cv::Mat PhaseCorrelator::prepareFrame(const cv::Mat& frame, double& scale) {
 
     cv::Mat processed;
 
-    // RESIZE (downsample) to processing size instead of center-crop.
-    //
-    // Resizing the FULL frame down to the processing window allows detecting
-    // shifts up to ~50% of the original frame size (originalSize/2), regardless
-    // of magnification.
-    //
-    // We resize maintaining aspect ratio.  For non-square frames the result
-    // is padded symmetrically to the processing size so both reference and
-    // current get identical geometry.
-
     double scaleX = static_cast<double>(processingSize_.width)  / gray.cols;
     double scaleY = static_cast<double>(processingSize_.height) / gray.rows;
-    scale = std::min(scaleX, scaleY);   // uniform scale, fit larger dimension
 
-    if (scale >= 1.0) {
-        // Frame is smaller or equal to processing window — use directly or upscale
-        if (gray.size() == processingSize_) {
-            processed = gray.clone();
-            scale = 1.0;
-        } else {
-            // Resize keeping aspect ratio, pad remainder
-            int newW = static_cast<int>(std::round(gray.cols * 1.0));
-            int newH = static_cast<int>(std::round(gray.rows * 1.0));
-            scale = 1.0;
-            processed = cv::Mat::zeros(processingSize_, CV_8UC1);
-            int offsetX = (processingSize_.width  - newW) / 2;
-            int offsetY = (processingSize_.height - newH) / 2;
-            gray.copyTo(processed(cv::Rect(offsetX, offsetY, newW, newH)));
-        }
+    // Non-uniform scaling: resize to fill the entire processing buffer in both X and Y.
+    //
+    // Previous approach (uniform scale = min(scaleX, scaleY)) left up to 47% of the
+    // DFT buffer zero-padded in the short dimension.  For a 2048×1080 camera:
+    //   uniform scale = 0.375 → image resized to 768×405, padded to 768×768
+    //   Y signal occupies only 405/768 = 53% of DFT rows
+    //   → Y sub-pixel peak is ~2× broader than X → worse Y accuracy
+    //   → phase correlation drift accumulates along the Y axis during vertical scans
+    //
+    // Non-uniform scaling (scaleX = 0.375, scaleY = 0.711) fills all 768×768 bins:
+    //   → Y DFT resolution: 1 bin = 1/0.711 ≈ 1.4 px  (was 1/0.375 ≈ 2.7 px)
+    //   → ~2× better Y sub-pixel accuracy, eliminating the top-to-bottom drift bug
+    //
+    // The aspect-ratio distortion has NO effect on correctness: phase correlation
+    // measures periodic intensity shifts, not object geometry.
+    //
+    // scale (out) returns scaleX for API compatibility; callers that need separate
+    // X/Y scaling read referenceScaleX_ / referenceScaleY_ after setReference().
+    if (gray.size() == processingSize_) {
+        processed = gray.clone();
+        scaleX = 1.0;
+        scaleY = 1.0;
     } else {
-        // Frame is larger — downscale uniformly, center in processing canvas
-        int newW = static_cast<int>(std::round(gray.cols * scale));
-        int newH = static_cast<int>(std::round(gray.rows * scale));
-        // Clamp to processing size
-        newW = std::min(newW, processingSize_.width);
-        newH = std::min(newH, processingSize_.height);
-
-        cv::Mat resized;
-        cv::resize(gray, resized, cv::Size(newW, newH), 0, 0, cv::INTER_AREA);
-
-        // Center the resized image in the processing window (zero-pad borders)
-        // Both frames get identical padding, so the shift is unaffected.
-        processed = cv::Mat::zeros(processingSize_, CV_8UC1);
-        int offsetX = (processingSize_.width  - newW) / 2;
-        int offsetY = (processingSize_.height - newH) / 2;
-        resized.copyTo(processed(cv::Rect(offsetX, offsetY, newW, newH)));
+        cv::resize(gray, processed, processingSize_, 0, 0, cv::INTER_AREA);
     }
+
+    scale = scaleX;
+
+    // Store both scales so estimateFromReference can scale X and Y independently.
+    // NOTE: these are overwritten on every prepareFrame call.  setReference() saves
+    // them into referenceScaleX_ / referenceScaleY_ immediately after this call;
+    // the values set here for the CURRENT frame in estimateFromReference() are
+    // intentionally ignored (the scale-back uses the saved reference values).
+    referenceScaleX_ = scaleX;
+    referenceScaleY_ = scaleY;
 
     // Zero out very dark pixels (circular FOV black border exclusion)
     // Prevents the black ring around microscope eyepiece from polluting the correlation
     cv::threshold(processed, processed, 15, 255, cv::THRESH_TOZERO);
 
-    // Normalize contrast — fast global normalization, sufficient for phase correlation
+    // Normalize contrast globally
     cv::normalize(processed, processed, 0, 255, cv::NORM_MINMAX);
+
+    // CLAHE — Local Contrast Limited Adaptive Histogram Equalization.
+    // Critical for sparse IHC/H&E staining images (colored cells on white background).
+    // Without CLAHE: the mostly-white frame has almost no texture → phase correlation
+    // finds a false peak in the white-on-white correlation → WRONG offset reported
+    // with deceptively high confidence → tile inserted at wrong position.
+    // With CLAHE: subtle local contrast in the white areas is amplified → real tissue
+    // features dominate the correlation → accurate offset + reliable confidence.
+    {
+        auto clahe = cv::createCLAHE(2.0, cv::Size(8, 8));
+        clahe->apply(processed, processed);
+    }
 
     // Convert to float
     cv::Mat floatImg;
@@ -100,16 +103,27 @@ cv::Mat PhaseCorrelator::prepareFrame(const cv::Mat& frame, double& scale) {
 void PhaseCorrelator::setReference(const cv::Mat& reference) {
     double scale;
     cv::Mat prepared = prepareFrame(reference, scale);
-    referenceScale_ = scale;
 
-    // Compute DFT
+    // prepareFrame stores separate scaleX/scaleY in referenceScaleX_/Y_.
+    // Capture them here before any subsequent prepareFrame call overwrites them.
+    // (referenceScaleX_/Y_ are already set by prepareFrame above.)
+    referenceScale_ = referenceScaleX_;   // keep legacy field in sync with X scale
+
     cv::dft(prepared, referenceDFT_, cv::DFT_COMPLEX_OUTPUT);
+
+    // Clear the stored original so hasOriginalReference() returns false.
+    originalReference_ = cv::Mat();
 }
 
 RegistrationResult PhaseCorrelator::estimateFromReference(const cv::Mat& current) {
     if (referenceDFT_.empty()) {
         return RegistrationResult{};
     }
+
+    // Save reference scales before prepareFrame() overwrites them with
+    // the current-frame values.
+    double savedScaleX = referenceScaleX_;
+    double savedScaleY = referenceScaleY_;
 
     double scale;
     cv::Mat prepared = prepareFrame(current, scale);
@@ -118,13 +132,19 @@ RegistrationResult PhaseCorrelator::estimateFromReference(const cv::Mat& current
     cv::Mat currentDFT;
     cv::dft(prepared, currentDFT, cv::DFT_COMPLEX_OUTPUT);
 
-    // Find translation
+    // Find translation (result is in DFT-buffer pixel coordinates)
     RegistrationResult result = findTranslation(referenceDFT_, currentDFT);
 
-    // Scale translation back to original image coordinates
-    if (result.valid && referenceScale_ > 0 && referenceScale_ < 1.0) {
-        result.translation.x /= referenceScale_;
-        result.translation.y /= referenceScale_;
+    // Scale back to original image coordinates using the REFERENCE scales
+    // (saved before prepareFrame() overwrote them with current-frame values).
+    // Using separate X and Y scales is critical for non-square cameras:
+    // with uniform scaling the Y DFT bins were 2× coarser than X, causing
+    // sub-pixel Y errors to accumulate during vertical scans.
+    if (result.valid) {
+        if (savedScaleX > 0.0 && savedScaleX < 1.0)
+            result.translation.x /= savedScaleX;
+        if (savedScaleY > 0.0 && savedScaleY < 1.0)
+            result.translation.y /= savedScaleY;
     }
 
     return result;

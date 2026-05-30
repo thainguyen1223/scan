@@ -68,7 +68,8 @@
       "Bash(find:*)",
       "Bash(cmake --build:*)",
       "Bash(cmake:*)",
-      "Bash(C:/vcpkg/vcpkg install:*)"
+      "Bash(C:/vcpkg/vcpkg install:*)",
+      "Bash(git checkout *)"
     ]
   }
 }

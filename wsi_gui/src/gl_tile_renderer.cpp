@@ -105,6 +105,20 @@ GlTileRenderer::GlTileRenderer(wsi::TilePyramid* pyramid, QWidget* parent)
         followCamera_ = true;
         needsRepaint_ = true;
     });
+
+    // Status info label — native Qt widget rendering handles DPR correctly (no blur).
+    // QLabel text is always crisp regardless of Windows display scaling.
+    infoLabel_ = new QLabel(this);
+    infoLabel_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    infoLabel_->setStyleSheet(
+        "QLabel {"
+        "  background-color: rgba(14,17,23,255);"
+        "  font-family: 'Segoe UI'; font-size: 9pt;"
+        "  padding: 0px 8px;"
+        "  border: none;"
+        "}");
+    infoLabel_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    infoLabel_->setTextFormat(Qt::RichText);
 }
 
 GlTileRenderer::~GlTileRenderer() {
@@ -182,6 +196,7 @@ void GlTileRenderer::initTileShader() {
 
 void GlTileRenderer::resizeGL(int w, int h) {
     glViewport(0, 0, w, h);
+    updateInfoLabel();   // reposition the overlay label to match new size
     needsRepaint_ = true;
 }
 
@@ -195,21 +210,16 @@ void GlTileRenderer::paintGL() {
     drawTiles();
     drawLiveFrame();
 
-    // Use QPainter overlay for grid, minimap, and status text
-    // (QPainter on QOpenGLWidget works after GL calls)
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    if (showGrid_) {
-        drawGrid();
-    }
-
-    if (showMinimap_ && !pyramid_->isEmpty()) {
-        drawMinimap();
-    }
-
+    // Each overlay function manages its own QPainter begin/end.
+    // Do NOT create a QPainter here — two concurrent painters on the same
+    // QOpenGLWidget cause undefined behaviour and blurry/corrupt text.
+    if (showGrid_)                    drawGrid();
+    if (showMinimap_ && !pyramid_->isEmpty()) drawMinimap();
     drawStatusOverlay();
     drawRuler();
+
+    // Sync info-label text/position. Always called from Qt's paint thread — safe.
+    updateInfoLabel();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -358,14 +368,21 @@ void GlTileRenderer::drawLiveFrame() {
 // ═══════════════════════════════════════════════════════════════
 
 void GlTileRenderer::drawGrid() {
+    // Hide grid when tiles are too small on screen — avoids the "large empty grid"
+    // appearance when zoomed out.  Show only when each tile ≥ 24 px wide.
+    if (zoom_ * tileWidth_ < 24.0) return;
+
     QPainter painter(this);
     painter.setPen(QPen(QColor(100, 100, 100, 200), 1));
 
     QPointF topLeftW = screenToWorld(QPointF(0, 0));
     QPointF bottomRightW = screenToWorld(QPointF(width(), height()));
 
-    int gridW = tileWidth_;
-    int gridH = tileHeight_;
+    // Draw grid at tile-pyramid cell size (256 px world) so each camera frame
+    // spans multiple grid cells.  Previously used camera-frame size, which made
+    // one cell == one frame — the user could not tell cells from the live view.
+    int gridW = pyramid_->getTileSize();
+    int gridH = pyramid_->getTileSize();
 
     int startX = static_cast<int>(std::floor(topLeftW.x() / gridW)) * gridW;
     int startY = static_cast<int>(std::floor(topLeftW.y() / gridH)) * gridH;
@@ -488,53 +505,88 @@ void GlTileRenderer::drawMinimap() {
 // ═══════════════════════════════════════════════════════════════
 
 void GlTileRenderer::drawStatusOverlay() {
+    // The info strip (Zoom / Pos / Tiles / Follow) is rendered by infoLabel_,
+    // a native QLabel child widget.  Qt's widget compositor scales it correctly
+    // for any DPR — no blurry text regardless of Windows display scaling.
+    // This function only draws the colour-coded blur indicator bar below it.
+
+    static const int R    = 20;    // ruler strip width (must match drawRuler)
+    static const int barH = 12;
+
+    const int W       = width();
+    const int H       = height();
+    const int canvasX = R;
+    const int canvasW = W - R;
+
     QPainter painter(this);
+    painter.setRenderHints(QPainter::Antialiasing
+                         | QPainter::SmoothPixmapTransform
+                         | QPainter::TextAntialiasing, false);
 
-    // Blur indicator bar at bottom (12px tall)
-    const int barH = 12;
-    const int barY = height() - barH;
-    const int barW = width();
+    // ── Blur indicator bar ────────────────────────────────────────────────────
+    const int barY = H - barH;
+    painter.fillRect(canvasX, barY, canvasW, barH, QColor(18, 18, 18, 255));
 
-    // Background
-    painter.fillRect(0, barY, barW, barH, QColor(20, 20, 20, 200));
-
-    // Filled portion — clamp ratio to [0, 1] for display, cap at 3x threshold
     double ratio = (blurThreshold_ > 0) ? blurScore_ / (blurThreshold_ * 3.0) : 0.0;
     ratio = std::min(1.0, std::max(0.0, ratio));
-    int fillW = static_cast<int>(ratio * barW);
+    int fillW = static_cast<int>(ratio * canvasW);
 
     QColor barColor;
-    if (blurScore_ >= blurThreshold_ * 1.5) {
-        barColor = QColor(40, 200, 80);   // green — sharp
-    } else if (blurScore_ >= blurThreshold_ * 0.7) {
-        barColor = QColor(220, 180, 0);   // yellow — borderline
-    } else {
-        barColor = QColor(220, 40, 30);   // red — blurry
-    }
-    if (fillW > 0) {
-        painter.fillRect(0, barY, fillW, barH, barColor);
-    }
+    if      (blurScore_ >= blurThreshold_ * 1.5) barColor = QColor(40,  200, 80);
+    else if (blurScore_ >= blurThreshold_ * 0.7) barColor = QColor(220, 180, 0);
+    else                                          barColor = QColor(220, 40,  30);
+    if (fillW > 0)
+        painter.fillRect(canvasX, barY, fillW, barH, barColor);
 
-    // Label
+    QFont blurFont("Segoe UI", 7);
+    blurFont.setHintingPreference(QFont::PreferFullHinting);
+    blurFont.setStyleStrategy(QFont::NoAntialias);
+    painter.setFont(blurFont);
     painter.setPen(Qt::white);
-    QString blurLabel = QString("Blur: %1").arg(blurScore_, 0, 'f', 1);
-    painter.setFont(QFont("Arial", 7));
-    painter.drawText(4, barY + barH - 2, blurLabel);
-
-    // Info text — above the blur bar
-    painter.setPen(Qt::white);
-    painter.setFont(QFont());  // reset to default font
-    QString followStr = followCamera_ ? " [Follow ON]" : " [Follow OFF]";
-    QString info = QString("Zoom: %1%  Pos: (%2, %3)  Tiles: %4%5")
-        .arg(zoom_ * 100, 0, 'f', 0)
-        .arg(lastStatus_.position.x, 0, 'f', 0)
-        .arg(lastStatus_.position.y, 0, 'f', 0)
-        .arg(lastStatus_.tileCount)
-        .arg(followStr);
-    painter.drawText(10, height() - barH - 6, info);
-
+    painter.drawText(canvasX + 4, barY + barH - 2,
+                     QString("Blur: %1").arg(blurScore_, 0, 'f', 1));
 
     painter.end();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// Info Label Update (DPR-safe status text via native QLabel)
+// ═══════════════════════════════════════════════════════════════
+
+void GlTileRenderer::updateInfoLabel() {
+    if (!infoLabel_) return;
+
+    static const int R     = 20;   // ruler strip (must match drawRuler / drawStatusOverlay)
+    static const int barH  = 12;   // blur bar height
+    static const int infoH = 20;   // info strip height
+
+    // Always reposition — cheap when geometry hasn't changed (Qt skips the move)
+    infoLabel_->setGeometry(R, height() - barH - infoH, width() - R, infoH);
+
+    const QString followStr = followCamera_ ? "Follow ON"  : "Follow OFF";
+    const QString followCol = followCamera_ ? "#32cd5a"    : "#c05050";
+
+    // Build rich-text with inline colours. &nbsp; keeps spacing exact in the
+    // rich-text layout engine; HTML entities prevent Qt from collapsing spaces.
+    const QString html = QString(
+        "<span style='color:#78828e'>Zoom&nbsp;</span>"
+        "<span style='color:#ebf0f8'>%1%</span>"
+        "<span style='color:#2e333b'>&nbsp;&nbsp;|&nbsp;&nbsp;</span>"
+        "<span style='color:#78828e'>Pos&nbsp;</span>"
+        "<span style='color:#ebf0f8'>(%2,&nbsp;%3)</span>"
+        "<span style='color:#2e333b'>&nbsp;&nbsp;|&nbsp;&nbsp;</span>"
+        "<span style='color:#78828e'>Tiles&nbsp;</span>"
+        "<span style='color:#ebf0f8'>%4</span>"
+        "<span style='color:#2e333b'>&nbsp;&nbsp;|&nbsp;&nbsp;</span>"
+        "<span style='color:%5'>%6</span>"
+    )
+    .arg(static_cast<int>(std::round(zoom_ * 100)))
+    .arg(static_cast<int>(lastStatus_.position.x))
+    .arg(static_cast<int>(lastStatus_.position.y))
+    .arg(lastStatus_.tileCount)
+    .arg(followCol, followStr);
+
+    infoLabel_->setText(html);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -550,8 +602,13 @@ GLuint GlTileRenderer::getOrUploadTile(int level, int col, int row) {
         return it->second;
     }
 
-    // Get tile from pyramid
-    const cv::Mat& tile = pyramid_->getTile(level, col, row);
+    // Get a thread-safe COPY of the tile.
+    // getTile() returns a reference to internal map storage and releases the
+    // shared_mutex before returning.  If the stitcher thread inserts a new tile
+    // that causes the unordered_map to rehash in that window, the reference
+    // dangled → stale/ghost pixels uploaded to GPU → cyclic duplication artifacts.
+    // getTileCopy() clones while holding the lock, guaranteeing a live buffer.
+    cv::Mat tile = pyramid_->getTileCopy(level, col, row);
     if (tile.empty()) return 0;
 
     // Evict if at capacity
@@ -666,21 +723,59 @@ void GlTileRenderer::setLiveFrame(const cv::Mat& frame, double worldX, double wo
         double frameCenterY = worldY + actualH / 2.0;
 
         if (!hasInitialZoom_) {
-            // First frame: set zoom to fit frame at ~50% window width, then center
-            zoom_ = (width() * 0.5) / actualW;
-            zoom_ = std::max(0.05, std::min(2.0, zoom_));
+            // Compute zoom to fit the live frame at ~80% of the window
+            double scaleX = (width()  * 0.8) / actualW;
+            double scaleY = (height() * 0.8) / actualH;
+            double frameZoom = std::min(scaleX, scaleY);
+
+            // If tiles already exist, also compute zoom to show all of them.
+            double bestZoom = frameZoom;
+            int bMinX, bMinY, bMaxX, bMaxY;
+            if (!pyramid_->isEmpty() &&
+                pyramid_->getWorldBounds(bMinX, bMinY, bMaxX, bMaxY)) {
+                double wW = bMaxX - bMinX, wH = bMaxY - bMinY;
+                if (wW > 0 && wH > 0) {
+                    double tileZoom = std::min(width() * 0.9 / wW, height() * 0.9 / wH);
+                    bestZoom = std::min(frameZoom, tileZoom);
+                }
+            }
+
+            zoom_ = std::max(0.05, std::min(2.0, bestZoom));
             hasInitialZoom_ = true;
             pan_ = QPointF(-frameCenterX, -frameCenterY);
         } else {
-            // Subsequent frames: only re-center when the frame center drifts into
-            // the outer 15% margin — keeps view stable while still auto-following.
+            // Subsequent frames: only START re-centering when the frame drifts into
+            // the outer 15% margin — keeps view stable during normal scanning.
             QPointF sc = worldToScreen(QPointF(frameCenterX, frameCenterY));
             double marginX = width()  * 0.15;
             double marginY = height() * 0.15;
             bool outOfView = sc.x() < marginX || sc.x() > width()  - marginX
                           || sc.y() < marginY || sc.y() > height() - marginY;
             if (outOfView) {
-                pan_ = QPointF(-frameCenterX, -frameCenterY);
+                // Update follow target and start (or re-aim) the smooth pan.
+                followTarget_ = QPointF(-frameCenterX, -frameCenterY);
+                followAnimating_ = true;
+            }
+
+            // Continue EMA animation until we reach followTarget_.
+            // Keeping this OUTSIDE the outOfView block is critical: once the
+            // view starts moving toward the target the frame re-enters the 85%
+            // zone, outOfView flips false, and the animation must keep running
+            // or the view freezes mid-way.
+            //   alpha=0.30 → 94% of target in ~8 updates (≈0.27 s at 30 fps)
+            //   dist < 2px → snap exactly to avoid infinite micro-drift
+            if (followAnimating_) {
+                double dx = followTarget_.x() - pan_.x();
+                double dy = followTarget_.y() - pan_.y();
+                double dist = std::hypot(dx, dy);
+                if (dist < 2.0) {
+                    pan_ = followTarget_;
+                    followAnimating_ = false;
+                } else {
+                    constexpr double kAlpha = 0.30;
+                    pan_ = QPointF(pan_.x() + dx * kAlpha,
+                                   pan_.y() + dy * kAlpha);
+                }
             }
         }
     }
@@ -691,6 +786,9 @@ void GlTileRenderer::setLiveFrame(const cv::Mat& frame, double worldX, double wo
 void GlTileRenderer::setFollowCamera(bool follow) {
     followCamera_ = follow;
     if (follow) {
+        // Reset initial zoom so the next live frame re-calibrates the scale.
+        hasInitialZoom_ = false;
+
         QMutexLocker lock(&liveFrameMutex_);
         if (!liveFrameMat_.empty()) {
             double actualW = (liveWorldW_ > 0) ? liveWorldW_ : liveFrameMat_.cols;
@@ -933,6 +1031,7 @@ void GlTileRenderer::toggleFollowCamera() {
 
 void GlTileRenderer::wheelEvent(QWheelEvent* event) {
     followCamera_ = false;
+    followAnimating_ = false;  // Stop smooth-follow animation on manual zoom
     followResumeTimer_->start(); // auto-resume follow after idle
 
     double factor = event->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15;
@@ -968,6 +1067,7 @@ void GlTileRenderer::mousePressEvent(QMouseEvent* event) {
         lastMousePos_ = event->pos();
         setCursor(Qt::ClosedHandCursor);
         followCamera_ = false;
+        followAnimating_ = false;  // Stop smooth-follow animation on manual pan
         followResumeTimer_->start(); // auto-resume follow after idle
         event->accept();
     }

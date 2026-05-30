@@ -75,7 +75,9 @@ private:
     cv::Ptr<cv::CLAHE> clahe_;          // Cached CLAHE for local contrast enhancement
     cv::Size processingSize_{512, 512};
     double confidenceThreshold_ = 0.20;
-    double referenceScale_ = 1.0;
+    double referenceScale_ = 1.0;     // kept for API compat — equals referenceScaleX_
+    double referenceScaleX_ = 1.0;   // X scale: processingWidth  / originalWidth
+    double referenceScaleY_ = 1.0;   // Y scale: processingHeight / originalHeight
 };
 
 } // namespace wsi

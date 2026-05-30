@@ -2,6 +2,7 @@
 
 #include <QWidget>
 #include <QLabel>
+#include <QGroupBox>
 #include <QComboBox>
 #include <QPushButton>
 #include <QCheckBox>
@@ -55,6 +56,7 @@ private slots:
 
 private:
     void setupUI();
+    void retranslateUi();
     void updateDeviceList();
     void updateDeviceListAsync();
     void updateResolutionList();
@@ -63,15 +65,17 @@ private:
     wsi::CameraAcquisition* camera_;
 
     // UI elements
+    QGroupBox* deviceGroup_;
+    QGroupBox* previewGroup_;
     QComboBox* deviceCombo_;
     QComboBox* resolutionCombo_;
-    QCheckBox* highFpsCheck_;  // 60fps mode - uses lower resolution
+    QCheckBox* highFpsCheck_;
     QPushButton* connectBtn_;
     QPushButton* refreshBtn_;
     QLabel* previewLabel_;
     QLabel* statusLabel_;
-    QLabel* fpsLabel_;       // Show real-time FPS
-    QLabel* usbWarningLabel_; // USB 2.0 warning
+    QLabel* fpsLabel_;
+    QLabel* usbWarningLabel_;
     HistogramWidget* histogram_;
 
     // Preview timer

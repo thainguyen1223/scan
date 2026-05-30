@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "language_manager.h"
 #include "camerapreview.h"
 #include "stagecontrol.h"
 #include "acquisitionpanel.h"
@@ -109,7 +110,83 @@ MainWindow::MainWindow(QWidget* parent)
     connect(statusTimer_, &QTimer::timeout, this, &MainWindow::updateStatusBar);
     statusTimer_->start(1000);
 
+    // Apply translations and register for future language switches
+    retranslateUi();
+    LanguageManager::instance().addCallback([this]() { retranslateUi(); });
+
     loadSettings();
+}
+
+void MainWindow::retranslateUi() {
+    // Window title
+    setWindowTitle("ABT Scanner");
+
+    // Menu titles
+    if (fileMenu_)  fileMenu_->setTitle( LM_TR("&Tệp tin",   "&File"));
+    if (viewMenu_)  viewMenu_->setTitle( LM_TR("&Xem",       "&View"));
+    if (toolsMenu_) toolsMenu_->setTitle(LM_TR("&Công cụ",   "&Tools"));
+    if (helpMenu_)  helpMenu_->setTitle( LM_TR("&Trợ giúp",  "&Help"));
+
+    // File actions
+    if (newAction_)    newAction_->setText(   LM_TR("&Dự án mới",    "&New Project"));
+    if (openAction_)   openAction_->setText(  LM_TR("&Mở dự án...",  "&Open Project..."));
+    if (saveAction_)   saveAction_->setText(  LM_TR("&Lưu dự án",    "&Save Project"));
+    if (importAction_) importAction_->setText(LM_TR("Nhập...",        "Import..."));
+    if (exportAction_) exportAction_->setText(LM_TR("&Xuất...",       "&Export..."));
+    if (exitAction_)   exitAction_->setText(  LM_TR("Tho&át",         "E&xit"));
+
+    // View actions
+    if (restoreAllAction_) restoreAllAction_->setText(
+        LM_TR("Khôi phục tất cả bảng", "Restore All Panels"));
+
+    // Tools actions
+    if (startScanAction_)  startScanAction_->setText( LM_TR("&Bắt đầu quét tự động",    "&Start Auto Scan"));
+    if (calibrationAction_) calibrationAction_->setText(LM_TR("Hiệu chỉnh &trường phẳng...","&Flat-Field Calibration..."));
+    if (settingsAction_)   settingsAction_->setText(  LM_TR("Cài &đặt...",               "&Settings..."));
+
+    // Help actions
+    if (helpContentAction_) helpContentAction_->setText(LM_TR("&Hướng dẫn sử dụng", "&Help Content"));
+    if (aboutAction_)       aboutAction_->setText(     LM_TR("&Giới thiệu ABT Scanner", "&About ABT Scanner"));
+    if (aboutQtAction_)     aboutQtAction_->setText(   LM_TR("Giới thiệu &Qt",          "About &Qt"));
+
+    // Toolbar actions
+    if (tbNewAct_) {
+        tbNewAct_->setText(   LM_TR("Mới",      "New"));
+        tbNewAct_->setToolTip(LM_TR("Tạo dự án mới (Ctrl+N)", "Create new project (Ctrl+N)"));
+    }
+    if (tbOpenAct_) {
+        tbOpenAct_->setText(   LM_TR("Mở",  "Open"));
+        tbOpenAct_->setToolTip(LM_TR("Mở dự án có sẵn (Ctrl+O)", "Open existing project (Ctrl+O)"));
+    }
+    if (tbSaveAct_) {
+        tbSaveAct_->setText(   LM_TR("Lưu",  "Save"));
+        tbSaveAct_->setToolTip(LM_TR("Lưu dự án hiện tại (Ctrl+S)", "Save current project (Ctrl+S)"));
+    }
+    if (tbImportAct_) {
+        tbImportAct_->setText(   LM_TR("Nhập",  "Import"));
+        tbImportAct_->setToolTip(LM_TR("Nhập dữ liệu (Ctrl+I)", "Import data (Ctrl+I)"));
+    }
+    if (tbExportAct_) {
+        tbExportAct_->setText(   LM_TR("Xuất",  "Export"));
+        tbExportAct_->setToolTip(LM_TR("Xuất ảnh tiêu bản (Ctrl+E)", "Export slide image (Ctrl+E)"));
+    }
+    if (tbScanAct_) {
+        tbScanAct_->setText(   LM_TR("Quét (F5)",  "Scan (F5)"));
+        tbScanAct_->setToolTip(LM_TR("Bắt đầu quét tự động (F5)", "Start auto-scan (F5)"));
+    }
+
+    // Dock titles
+    if (cameraDock_)      cameraDock_->setWindowTitle(    LM_TR("Xem trước camera", "Camera Preview"));
+    if (stageDock_)       stageDock_->setWindowTitle(     LM_TR("Điều khiển bàn mẫu", "Stage Control"));
+    if (acquisitionDock_) acquisitionDock_->setWindowTitle(LM_TR("Thu thập ảnh",    "Acquisition"));
+
+    // Language button: show the OTHER language (current active shown as icon)
+    if (langToggleBtn_) {
+        bool isVi = LanguageManager::instance().isVi();
+        langToggleBtn_->setText(isVi ? "VI | EN" : "EN | VI");
+        langToggleBtn_->setToolTip(isVi ? "Chuyển sang tiếng Anh / Switch to English"
+                                        : "Chuyển sang tiếng Việt / Switch to Vietnamese");
+    }
 }
 
 MainWindow::~MainWindow() {
@@ -122,8 +199,9 @@ MainWindow::~MainWindow() {
 
 void MainWindow::closeEvent(QCloseEvent* event) {
     if (isAcquiring_) {
-        auto result = QMessageBox::question(this, "Acquisition in Progress",
-            "An acquisition is in progress. Are you sure you want to quit?",
+        auto result = QMessageBox::question(this, LM_TR("Đang quét","Acquisition in Progress"),
+            LM_TR("Đang trong quá trình quét. Bạn có chắc muốn thoát không?",
+                  "An acquisition is in progress. Are you sure you want to quit?"),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
 
         if (result == QMessageBox::No) {
@@ -147,62 +225,49 @@ void MainWindow::createActions() {
 
 void MainWindow::createMenus() {
     // File menu
-    QMenu* fileMenu = menuBar()->addMenu("&File");
-
-    QAction* newAction = fileMenu->addAction("&New Project", this, &MainWindow::onNewProject);
-    newAction->setShortcut(QKeySequence::New);
-
-    QAction* openAction = fileMenu->addAction("&Open Project...", this, &MainWindow::onOpenProject);
-    openAction->setShortcut(QKeySequence::Open);
-
-    QAction* saveAction = fileMenu->addAction("&Save Project", this, &MainWindow::onSaveProject);
-    saveAction->setShortcut(QKeySequence::Save);
-
-    fileMenu->addSeparator();
-
-    QAction* importAction = fileMenu->addAction("Import...", this, &MainWindow::onImportLandingMed);
-    importAction->setShortcut(QKeySequence("Ctrl+I"));
-
-    QAction* exportAction = fileMenu->addAction("&Export...", this, &MainWindow::onExport);
-    exportAction->setShortcut(QKeySequence("Ctrl+E"));
-
-    fileMenu->addSeparator();
-
-    QAction* exitAction = fileMenu->addAction("E&xit", this, &QWidget::close);
-    exitAction->setShortcut(QKeySequence::Quit);
+    fileMenu_ = menuBar()->addMenu("");
+    newAction_ = fileMenu_->addAction("", this, &MainWindow::onNewProject);
+    newAction_->setShortcut(QKeySequence::New);
+    openAction_ = fileMenu_->addAction("", this, &MainWindow::onOpenProject);
+    openAction_->setShortcut(QKeySequence::Open);
+    saveAction_ = fileMenu_->addAction("", this, &MainWindow::onSaveProject);
+    saveAction_->setShortcut(QKeySequence::Save);
+    fileMenu_->addSeparator();
+    importAction_ = fileMenu_->addAction("", this, &MainWindow::onImportLandingMed);
+    importAction_->setShortcut(QKeySequence("Ctrl+I"));
+    exportAction_ = fileMenu_->addAction("", this, &MainWindow::onExport);
+    exportAction_->setShortcut(QKeySequence("Ctrl+E"));
+    fileMenu_->addSeparator();
+    exitAction_ = fileMenu_->addAction("", this, &QWidget::close);
+    exitAction_->setShortcut(QKeySequence::Quit);
 
     // View menu
-    QMenu* viewMenu = menuBar()->addMenu("&View");
-    // Dock widget visibility will be added here
+    viewMenu_ = menuBar()->addMenu("");
 
     // Tools menu
-    QMenu* toolsMenu = menuBar()->addMenu("&Tools");
-
-    QAction* startScanAction = toolsMenu->addAction("&Start Auto Scan", this, &MainWindow::onStartScan);
-    startScanAction->setShortcut(QKeySequence(Qt::Key_F5));
-
-    toolsMenu->addSeparator();
-
-    QAction* calibrationAction = toolsMenu->addAction("&Flat-Field Calibration...", this, &MainWindow::onCalibration);
-    calibrationAction->setShortcut(QKeySequence("Ctrl+Shift+C"));
+    toolsMenu_ = menuBar()->addMenu("");
+    startScanAction_ = toolsMenu_->addAction("", this, &MainWindow::onStartScan);
+    startScanAction_->setShortcut(QKeySequence(Qt::Key_F5));
+    toolsMenu_->addSeparator();
+    calibrationAction_ = toolsMenu_->addAction("", this, &MainWindow::onCalibration);
+    calibrationAction_->setShortcut(QKeySequence("Ctrl+Shift+C"));
 
 #ifdef HAVE_SERIAL_PORT
-    QAction* stageSettingsAction = toolsMenu->addAction("DIY &Stage Settings...", this, &MainWindow::onStageSettings);
+    QAction* stageSettingsAction = toolsMenu_->addAction("", this, &MainWindow::onStageSettings);
     stageSettingsAction->setShortcut(QKeySequence("Ctrl+Shift+G"));
 #endif
 
-    toolsMenu->addSeparator();
-
-    QAction* settingsAction = toolsMenu->addAction("&Settings...", this, &MainWindow::onSettings);
-    settingsAction->setShortcut(QKeySequence("Ctrl+,"));
+    toolsMenu_->addSeparator();
+    settingsAction_ = toolsMenu_->addAction("", this, &MainWindow::onSettings);
+    settingsAction_->setShortcut(QKeySequence("Ctrl+,"));
 
     // Help menu
-    QMenu* helpMenu = menuBar()->addMenu("&Help");
-    QAction* helpContentAction = helpMenu->addAction("&Help Content", this, &MainWindow::onHelpContent);
-    helpContentAction->setShortcut(QKeySequence::HelpContents);   // F1
-    helpMenu->addSeparator();
-    helpMenu->addAction("&About ABT Scanner", this, &MainWindow::onAbout);
-    helpMenu->addAction("About &Qt", qApp, &QApplication::aboutQt);
+    helpMenu_ = menuBar()->addMenu("");
+    helpContentAction_ = helpMenu_->addAction("", this, &MainWindow::onHelpContent);
+    helpContentAction_->setShortcut(QKeySequence::HelpContents);
+    helpMenu_->addSeparator();
+    aboutAction_   = helpMenu_->addAction("", this, &MainWindow::onAbout);
+    aboutQtAction_ = helpMenu_->addAction("", qApp, &QApplication::aboutQt);
 }
 
 void MainWindow::createToolBars() {
@@ -211,24 +276,34 @@ void MainWindow::createToolBars() {
     mainToolBar->setMovable(false);
     mainToolBar->setIconSize(QSize(16, 16));
 
-    auto* newAct = mainToolBar->addAction("New", this, &MainWindow::onNewProject);
-    newAct->setToolTip("Create new project (Ctrl+N)");
-    auto* openAct = mainToolBar->addAction("Open", this, &MainWindow::onOpenProject);
-    openAct->setToolTip("Open existing project (Ctrl+O)");
-    auto* saveAct = mainToolBar->addAction("Save", this, &MainWindow::onSaveProject);
-    saveAct->setToolTip("Save current project (Ctrl+S)");
-
+    tbNewAct_    = mainToolBar->addAction("", this, &MainWindow::onNewProject);
+    tbOpenAct_   = mainToolBar->addAction("", this, &MainWindow::onOpenProject);
+    tbSaveAct_   = mainToolBar->addAction("", this, &MainWindow::onSaveProject);
     mainToolBar->addSeparator();
-
-    auto* importAct = mainToolBar->addAction("Import", this, &MainWindow::onImportLandingMed);
-    importAct->setToolTip("Import  data (Ctrl+I)");
-    auto* exportAct = mainToolBar->addAction("Export", this, &MainWindow::onExport);
-    exportAct->setToolTip("Export slide image (Ctrl+E)");
-
+    tbImportAct_ = mainToolBar->addAction("", this, &MainWindow::onImportLandingMed);
+    tbExportAct_ = mainToolBar->addAction("", this, &MainWindow::onExport);
     mainToolBar->addSeparator();
+    tbScanAct_   = mainToolBar->addAction("", this, &MainWindow::onStartScan);
 
-    auto* scanAct = mainToolBar->addAction("Scan (F5)", this, &MainWindow::onStartScan);
-    scanAct->setToolTip("Start auto-scan (F5)");
+    // Language toggle button
+    langToggleBtn_ = new QPushButton("VI | EN");
+    langToggleBtn_->setFixedHeight(26);
+    langToggleBtn_->setFixedWidth(58);
+    langToggleBtn_->setStyleSheet(
+        "QPushButton {"
+        "  background-color: #21262d; color: #c9d1d9;"
+        "  border: 1px solid #30363d; border-radius: 4px;"
+        "  font-size: 9pt; font-weight: bold; padding: 0 4px;"
+        "}"
+        "QPushButton:hover { background-color: #1f6feb; color: #ffffff; border-color: #1f6feb; }"
+        "QPushButton:pressed { background-color: #1158c7; }");
+    langToggleBtn_->setToolTip("Chuyển đổi ngôn ngữ / Switch language");
+    connect(langToggleBtn_, &QPushButton::clicked, this, [this]() {
+        LanguageManager::instance().toggle();
+        retranslateUi();
+    });
+    mainToolBar->addWidget(langToggleBtn_);
+    mainToolBar->addSeparator();
 
     // Spacer to push logo to the right
     QWidget* spacer = new QWidget();
@@ -301,7 +376,7 @@ static QScrollArea* makeDockScrollArea(QWidget* content)
 
 void MainWindow::createDockWidgets() {
     // Camera preview dock
-    cameraDock_ = new QDockWidget("Camera Preview", this);
+    cameraDock_ = new QDockWidget("", this);
     cameraDock_->setObjectName("CameraDock");
     cameraPreview_ = new CameraPreview(camera_.get(), this);
     cameraDock_->setWidget(makeDockScrollArea(cameraPreview_));
@@ -322,14 +397,14 @@ void MainWindow::createDockWidgets() {
     });
 
     // Stage control dock
-    stageDock_ = new QDockWidget("Stage Control", this);
+    stageDock_ = new QDockWidget("", this);
     stageDock_->setObjectName("StageDock");
     stageControl_ = new StageControl(this);
     stageDock_->setWidget(makeDockScrollArea(stageControl_));
     addDockWidget(Qt::LeftDockWidgetArea, stageDock_);
 
     // Acquisition panel dock
-    acquisitionDock_ = new QDockWidget("Acquisition", this);
+    acquisitionDock_ = new QDockWidget("", this);
     acquisitionDock_->setObjectName("AcquisitionDock");
     acquisitionPanel_ = new AcquisitionPanel(camera_.get(), canvas_.get(), this);
     acquisitionDock_->setWidget(makeDockScrollArea(acquisitionPanel_));
@@ -361,10 +436,27 @@ void MainWindow::createDockWidgets() {
     cameraDock_->setMinimumWidth(300);
     stageDock_->setMinimumWidth(300);
     acquisitionDock_->setMinimumWidth(280);
+
+    // ── Populate View menu with dock toggle actions ──────────────────────────
+    // Each dock's toggleViewAction() is a checkable action that shows/hides the dock.
+    if (viewMenu_) {
+        viewMenu_->addAction(cameraDock_->toggleViewAction());
+        viewMenu_->addAction(stageDock_->toggleViewAction());
+        viewMenu_->addAction(acquisitionDock_->toggleViewAction());
+        viewMenu_->addSeparator();
+        // "Restore all panels" convenience action
+        restoreAllAction_ = viewMenu_->addAction("", this, [this]() {
+            cameraDock_->show();
+            cameraDock_->raise();
+            stageDock_->show();
+            acquisitionDock_->show();
+        });
+        restoreAllAction_->setShortcut(QKeySequence("Ctrl+Shift+R"));
+    }
 }
 
 void MainWindow::createStatusBar() {
-    statusLabel_ = new QLabel("Ready");
+    statusLabel_ = new QLabel(LM_TR("Sẵn sàng", "Ready"));
     statusBar()->addWidget(statusLabel_, 1);
 
     progressBar_ = new QProgressBar();
@@ -391,6 +483,15 @@ void MainWindow::loadSettings() {
     restoreGeometry(settings.value("geometry").toByteArray());
     restoreState(settings.value("windowState").toByteArray());
 
+    // Safety: if all docks ended up hidden (e.g. after a bad saved state),
+    // force them visible so the user is never left with a bare canvas.
+    if (!cameraDock_->isVisible() && !stageDock_->isVisible() && !acquisitionDock_->isVisible()) {
+        cameraDock_->show();
+        stageDock_->show();
+        acquisitionDock_->show();
+        cameraDock_->raise();
+    }
+
     // Load stage configuration
     if (settings.contains("stage/port")) {
         stageConfig_.serialPort = settings.value("stage/port").toString().toStdString();
@@ -413,8 +514,9 @@ void MainWindow::onNewProject() {
     // Confirm if there are captured tiles (unsaved data)
     bool hasTiles = !pyramid_->isEmpty();
     if (hasTiles) {
-        auto reply = QMessageBox::question(this, "New Project",
-            QString("Dự án hiện tại có %1 tile chưa lưu.\n\nBạn có chắc muốn tạo dự án mới không?")
+        auto reply = QMessageBox::question(this, LM_TR("Dự án mới","New Project"),
+            LM_TR("Dự án hiện tại có %1 tile chưa lưu.\n\nBạn có chắc muốn tạo dự án mới không?",
+                  "Current project has %1 unsaved tiles.\n\nAre you sure you want to create a new project?")
                 .arg(pyramid_->tileCount()),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (reply != QMessageBox::Yes) return;
@@ -450,15 +552,16 @@ void MainWindow::onNewProject() {
         pipeline_->setStitchingEnabled(false);
         pipeline_->resetSession();
         pipeline_->start(camera_.get());
-        statusLabel_->setText("New project — camera preview active");
+        statusLabel_->setText(LM_TR("Dự án mới — đang xem trước camera","New project — camera preview active"));
     } else {
-        statusLabel_->setText("New project created");
+        statusLabel_->setText(LM_TR("Đã tạo dự án mới","New project created"));
     }
 }
 
 void MainWindow::onOpenProject() {
-    QString path = QFileDialog::getOpenFileName(this, "Open Project",
-        QString(), "ABT Scanner Projects (*.pcam *.pcam2);;All Files (*)");
+    QString path = QFileDialog::getOpenFileName(this, LM_TR("Mở dự án","Open Project"),
+        QString(), LM_TR("ABT Scanner Projects (*.pcam *.pcam2);;Tất cả các tệp (*)",
+                         "ABT Scanner Projects (*.pcam *.pcam2);;All Files (*)"));
 
     if (path.isEmpty()) return;
 
@@ -466,7 +569,7 @@ void MainWindow::onOpenProject() {
     if (path.endsWith(".pcam2") || pyramid_->loadFromFile(path.toStdString())) {
         currentProjectPath_ = path;
         glRenderer_->invalidateAllTiles();
-        statusLabel_->setText(QString("Project loaded: %1 tiles from %2")
+        statusLabel_->setText(LM_TR("Đã tải dự án: %1 tile từ %2","Project loaded: %1 tiles from %2")
             .arg(pyramid_->tileCount())
             .arg(QFileInfo(path).fileName()));
         centralStack_->setCurrentIndex(2); // Switch to GL renderer
@@ -477,7 +580,7 @@ void MainWindow::onOpenProject() {
     // Fall back to legacy format (.pcam)
     if (canvas_->loadFromFile(path.toStdString())) {
         currentProjectPath_ = path;
-        statusLabel_->setText(QString("Project loaded: %1 tiles from %2")
+        statusLabel_->setText(LM_TR("Đã tải dự án: %1 tile từ %2","Project loaded: %1 tiles from %2")
             .arg(canvas_->getTileCount())
             .arg(QFileInfo(path).fileName()));
 
@@ -492,8 +595,8 @@ void MainWindow::onOpenProject() {
         }
         centralStack_->setCurrentIndex(1); // Legacy canvas
     } else {
-        QMessageBox::warning(this, "Load Error",
-            "Failed to load project from: " + path);
+        QMessageBox::warning(this, LM_TR("Lỗi tải","Load Error"),
+            LM_TR("Không thể tải dự án từ: ","Failed to load project from: ") + path);
     }
 }
 
@@ -503,16 +606,17 @@ void MainWindow::onSaveProject() {
     bool hasCanvasData = !canvas_->isEmpty();
 
     if (!hasPyramidData && !hasCanvasData) {
-        QMessageBox::information(this, "Nothing to Save",
-            "No tiles have been captured yet. Start scanning to capture tiles.");
+        QMessageBox::information(this, LM_TR("Chưa có gì để lưu","Nothing to Save"),
+            LM_TR("Chưa chụp được tile nào. Hãy bắt đầu quét để chụp tile.",
+                  "No tiles have been captured yet. Start scanning to capture tiles."));
         return;
     }
 
     if (currentProjectPath_.isEmpty()) {
         QString filter = hasPyramidData
-            ? "ABT Scanner v2 Projects (*.pcam2)"
-            : "ABT Scanner Projects (*.pcam)";
-        QString path = QFileDialog::getSaveFileName(this, "Save Project", QString(), filter);
+            ? LM_TR("ABT Scanner v2 Projects (*.pcam2)","ABT Scanner v2 Projects (*.pcam2)")
+            : LM_TR("ABT Scanner Projects (*.pcam)","ABT Scanner Projects (*.pcam)");
+        QString path = QFileDialog::getSaveFileName(this, LM_TR("Lưu dự án","Save Project"), QString(), filter);
         if (path.isEmpty()) return;
         currentProjectPath_ = path;
     }
@@ -525,33 +629,33 @@ void MainWindow::onSaveProject() {
         }
         saved = pyramid_->saveToFile(currentProjectPath_.toStdString());
         if (saved) {
-            statusLabel_->setText(QString("Project saved: %1 tiles to %2")
+            statusLabel_->setText(LM_TR("Đã lưu dự án: %1 tile vào %2","Project saved: %1 tiles to %2")
                 .arg(pyramid_->tileCount())
                 .arg(QFileInfo(currentProjectPath_).fileName()));
         }
     } else {
         saved = canvas_->saveToFile(currentProjectPath_.toStdString());
         if (saved) {
-            statusLabel_->setText(QString("Project saved: %1 tiles to %2")
+            statusLabel_->setText(LM_TR("Đã lưu dự án: %1 tile vào %2","Project saved: %1 tiles to %2")
                 .arg(canvas_->getTileCount())
                 .arg(QFileInfo(currentProjectPath_).fileName()));
         }
     }
 
     if (!saved) {
-        QMessageBox::warning(this, "Save Error",
-            "Failed to save project to: " + currentProjectPath_);
+        QMessageBox::warning(this, LM_TR("Lỗi lưu","Save Error"),
+            LM_TR("Không thể lưu dự án vào: ","Failed to save project to: ") + currentProjectPath_);
     }
 }
 
 void MainWindow::onImportLandingMed() {
-    QString folderPath = QFileDialog::getExistingDirectory(this, "Import Folder",
+    QString folderPath = QFileDialog::getExistingDirectory(this, LM_TR("Nhập thư mục","Import Folder"),
         QString(), QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
 
     if (folderPath.isEmpty()) return;
 
     // Show progress dialog
-    statusLabel_->setText("Importing data...");
+    statusLabel_->setText(LM_TR("Đang nhập dữ liệu...","Importing data..."));
     progressBar_->setVisible(true);
     progressBar_->setRange(0, 100);
     progressBar_->setValue(0);
@@ -570,7 +674,8 @@ void MainWindow::onImportLandingMed() {
     if (importer.importBaseLevel(folderPath.toStdString(), *canvas_)) {
         const auto& info = importer.getScanInfo();
 
-        statusLabel_->setText(QString("Imported: %1 (%2x%3 pixels, %4 tiles)")
+        statusLabel_->setText(LM_TR("Đã nhập: %1 (%2x%3 điểm ảnh, %4 tile)",
+                                     "Imported: %1 (%2x%3 pixels, %4 tiles)")
             .arg(QString::fromStdString(info.sampleId))
             .arg(static_cast<int>(info.overviewWidth))
             .arg(static_cast<int>(info.overviewHeight))
@@ -609,10 +714,10 @@ void MainWindow::onImportLandingMed() {
 
         currentProjectPath_.clear();  // Mark as unsaved
     } else {
-        QMessageBox::warning(this, "Import Error",
-            QString("Failed to import folder:\n%1")
+        QMessageBox::warning(this, LM_TR("Lỗi nhập","Import Error"),
+            LM_TR("Không thể nhập thư mục:\n%1","Failed to import folder:\n%1")
             .arg(QString::fromStdString(importer.getLastError())));
-        statusLabel_->setText("Import failed");
+        statusLabel_->setText(LM_TR("Nhập thất bại","Import failed"));
     }
 
     progressBar_->setVisible(false);
@@ -640,7 +745,8 @@ void MainWindow::onCalibration() {
 
     if (dialog.exec() == QDialog::Accepted && dialog.hasValidCalibration()) {
         calibration_ = dialog.getCalibration();
-        statusLabel_->setText(QString("Calibration applied (Uniformity: %1%)")
+        statusLabel_->setText(LM_TR("Đã áp dụng hiệu chỉnh (Độ đồng đều: %1%)",
+                                     "Calibration applied (Uniformity: %1%)")
             .arg(calibration_.getUniformityScore(), 0, 'f', 1));
 
         // Pass calibration to acquisition panel and pipeline
@@ -675,11 +781,11 @@ void MainWindow::onAbout() {
 
         "<tr><td style='color:#7a9aaa; padding:3px 8px; white-space:nowrap;'>"
         "Tên sản phẩm</td>"
-        "<td style='color:#d0dce8; padding:3px 4px;'>ABT Scanner</td></tr>"
+        "<td style='color:#d0dce8; padding:3px 4px;'>Máy quét tiêu bản thủ công (InnoCell mScan)</td></tr>"
 
         "<tr><td style='color:#7a9aaa; padding:3px 8px; white-space:nowrap;'>"
         "Mã sản phẩm</td>"
-        "<td style='color:#d0dce8; padding:3px 4px;'>ABT-WSI-2000</td></tr>"
+        "<td style='color:#d0dce8; padding:3px 4px;'>IMS-01</td></tr>"
 
         "<tr><td style='color:#7a9aaa; padding:3px 8px; white-space:nowrap;'>"
         "Số phiên bản</td>"
@@ -795,7 +901,7 @@ void MainWindow::onHelpContent() {
 }
 
 void MainWindow::onCameraConnected() {
-    statusLabel_->setText("Camera connected");
+    statusLabel_->setText(LM_TR("Đã kết nối camera","Camera connected"));
     acquisitionPanel_->setEnabled(true);
     // Start button enabled once pipeline emits its first status update
     acquisitionPanel_->setStartEnabled(false);
@@ -827,7 +933,7 @@ void MainWindow::onCameraConnected() {
 }
 
 void MainWindow::onCameraDisconnected() {
-    statusLabel_->setText("Camera disconnected");
+    statusLabel_->setText(LM_TR("Camera ngắt kết nối","Camera disconnected"));
     acquisitionPanel_->setEnabled(false);
     previewPrevGray_ = cv::Mat();
     previewHann_ = cv::Mat();
@@ -853,7 +959,7 @@ void MainWindow::onFrameCaptured() {
 void MainWindow::onAcquisitionStarted() {
     isAcquiring_ = true;
     progressBar_->setVisible(false);
-    statusLabel_->setText("Scanning... Move the stage slowly");
+    statusLabel_->setText(LM_TR("Đang quét... Di chuyển bàn mẫu chậm","Scanning... Move the stage slowly"));
 
     centralStack_->setCurrentIndex(2);
     glRenderer_->setFollowCamera(true);
@@ -883,15 +989,18 @@ void MainWindow::onAcquisitionProgress(int current, int total) {
 void MainWindow::onAcquisitionCompleted() {
     isAcquiring_ = false;
     progressBar_->setVisible(false);
-    statusLabel_->setText("Scanning stopped - live preview active");
+    statusLabel_->setText(LM_TR("Đã dừng quét - đang xem trước trực tiếp","Scanning stopped - live preview active"));
 
     // Disable tile insertion — pipeline keeps running for live preview
     if (pipeline_ && pipeline_->isRunning()) {
         pipeline_->setStitchingEnabled(false);
     }
 
-    // Keep view fixed on stitched tiles; live overlay continues at lastScanPos_
+    // Keep view fixed on stitched tiles initially.
+    // onPipelineStatusUpdated() will re-enable followCamera automatically when
+    // tracking is lost+re-established (camera moved to a new area).
     glRenderer_->setFollowCamera(false);
+    postScanTrackingWasLost_ = false;
 }
 
 void MainWindow::onAcquisitionReset() {
@@ -911,7 +1020,7 @@ void MainWindow::onAcquisitionReset() {
         pipeline_->start(camera_.get());    // Restart in preview mode
     }
 
-    statusLabel_->setText("Reset complete - ready to scan");
+    statusLabel_->setText(LM_TR("Đặt lại hoàn tất - sẵn sàng quét","Reset complete - ready to scan"));
 }
 
 void MainWindow::onPreviewUpdated(const QImage& preview) {
@@ -943,6 +1052,18 @@ void MainWindow::onPipelineStatusUpdated(wsi::PipelineStatus status) {
     // Track last scan position so live overlay stays near tiles after Stop
     lastScanPos_ = status.position;
 
+    // After scanning stops: when tracking is lost (camera moved to new area)
+    // then re-established, re-enable followCamera so the canvas follows the
+    // live overlay to wherever the camera is now.
+    if (!isAcquiring_) {
+        if (!status.tracking) {
+            postScanTrackingWasLost_ = true;
+        } else if (postScanTrackingWasLost_) {
+            postScanTrackingWasLost_ = false;
+            glRenderer_->setFollowCamera(true);
+        }
+    }
+
     // Update acquisition panel with pipeline status (blur, movement, confidence)
     acquisitionPanel_->updatePipelineStatus(status);
 
@@ -959,9 +1080,11 @@ void MainWindow::onPipelineStatusUpdated(wsi::PipelineStatus status) {
 
     if (isAcquiring_) {
         if (!status.tracking) {
-            statusLabel_->setText("Tracking lost - move slowly or return to scanned area");
+            statusLabel_->setText(LM_TR("Mất theo dõi - di chuyển chậm hoặc quay về vùng đã quét",
+                                         "Tracking lost - move slowly or return to scanned area"));
         } else if (status.tileCount > 0) {
-            statusLabel_->setText(QString("Scanning: %1 tiles | Pos: (%2, %3)")
+            statusLabel_->setText(LM_TR("Đang quét: %1 tile | Vị trí: (%2, %3)",
+                                        "Scanning: %1 tiles | Pos: (%2, %3)")
                 .arg(status.tileCount)
                 .arg(status.position.x, 0, 'f', 0)
                 .arg(status.position.y, 0, 'f', 0));
@@ -984,7 +1107,7 @@ void MainWindow::onPipelineLiveFrame(cv::Mat frame, double worldX, double worldY
 }
 
 void MainWindow::onPipelineError(QString message) {
-    statusLabel_->setText("Pipeline error: " + message);
+    statusLabel_->setText(LM_TR("Lỗi pipeline: ","Pipeline error: ") + message);
 }
 
 void MainWindow::onPreviewFrame(cv::Mat frame, double worldW, double worldH, double blurScore) {
@@ -1027,7 +1150,7 @@ void MainWindow::onAcquisitionError(const QString& error) {
 
 void MainWindow::updateStatusBar() {
     // Update memory usage
-    memoryLabel_->setText(QString::fromUtf8("\u2B1A Tiles: %1").arg(pyramid_->tileCount()));
+    memoryLabel_->setText(LM_TR("\u2B1A Tile: %1","\u2B1A Tiles: %1").arg(pyramid_->tileCount()));
 }
 
 void MainWindow::onStageSettings() {
@@ -1047,7 +1170,8 @@ void MainWindow::onStageSettings() {
         settings.setValue("stage/stepsPerMmY", stageConfig_.axisY.stepsPerMm);
         settings.setValue("stage/stepsPerMmZ", stageConfig_.axisZ.stepsPerMm);
 
-        statusLabel_->setText("Stage settings updated - Port: " +
+        statusLabel_->setText(LM_TR("Đã cập nhật cài đặt bàn mẫu - Cổng: ",
+                                     "Stage settings updated - Port: ") +
             QString::fromStdString(stageConfig_.serialPort));
 
         // Reset scan controller to use new settings
@@ -1070,9 +1194,11 @@ void MainWindow::onStartScan() {
     // the real stage and always reported "Scan Complete" with 0 tiles.
 
     if (!camera_->isOpen()) {
-        QMessageBox::warning(this, "Camera Not Connected",
-            "Please connect a camera before scanning.\n"
-            "Use the Camera panel on the left to connect.");
+        QMessageBox::warning(this, LM_TR("Chưa kết nối camera","Camera Not Connected"),
+            LM_TR("Vui lòng kết nối camera trước khi quét.\n"
+                  "Sử dụng bảng Camera bên trái để kết nối.",
+                  "Please connect a camera before scanning.\n"
+                  "Use the Camera panel on the left to connect."));
         return;
     }
 

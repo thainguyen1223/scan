@@ -80,6 +80,28 @@ void StitcherPipeline::stop() {
     camera_ = nullptr;
 }
 
+void StitcherPipeline::resetTracking() {
+    // Resets position tracking and phase correlation state without touching the pyramid.
+    // Safe to call while pipeline is running (stitcher thread reads these atomically via
+    // hasFirstFrame_ + mutex-protected config, all other fields are stitcher-thread-only).
+    lastFrame_ = cv::Mat();
+    globalPosition_ = {0, 0};
+    hasFirstFrame_ = false;
+    fovROI_ = cv::Rect();
+    fovMaskSet_ = false;
+    keyframes_.clear();
+    trackingLost_ = false;
+    consecutiveFailures_ = 0;
+    postRelocGuardFrames_ = 0;
+    referenceBrightness_ = -1.0;
+    exposureGain_ = 1.0;
+    tilePositions_.clear();
+    poseConstraints_.clear();
+    lastGlobalAlignTile_ = 0;
+    snapOccupied_.clear();
+    // Note: tileCount_ is intentionally NOT reset — pyramid tiles remain valid.
+}
+
 void StitcherPipeline::resetSession() {
     bool wasRunning = running_.load();
     if (wasRunning) stop();
@@ -100,6 +122,7 @@ void StitcherPipeline::resetSession() {
     tilePositions_.clear();
     poseConstraints_.clear();
     lastGlobalAlignTile_ = 0;
+    snapOccupied_.clear();
 
     {
         std::lock_guard<std::mutex> lk(statusMutex_);
@@ -356,36 +379,61 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
 
         if (stitchingEnabled_.load(std::memory_order_acquire)) {
             cv::Mat enhanced;
-            frame.convertTo(enhanced, -1, 1.10, -12);
-            insertTile(enhanced, globalPosition_);
+            frame.convertTo(enhanced, -1, 1.04, -5);  // Same as all other tiles — no seam from first tile
+            enhanced = sharpenForScan(enhanced);
+            insertTile(enhanced, globalPosition_, result.blurScore);
             storeKeyframe(gray, globalPosition_);
             result.captured = true;
+            // Register grid-snap occupancy for the first cell (always col=0, row=0)
+            if (cfg.enableGridSnap) {
+                snapOccupied_.insert(encodeSnapCell(0, 0));
+            }
         }
         return result;
     }
 
-    // 4. Estimate translation via phase correlation (pass gray to avoid redundant cvtColor)
+    // 4 + 5. Hybrid registration: phase correlation + ORB cross-verification.
+    //
+    // Previously: phase correlation ran alone; ORB only fired when phase FAILED.
+    // Problem:    phase correlation can return a plausible-looking but WRONG offset
+    //             with confidence just above the threshold (0.15–0.25), especially
+    //             on sparse IHC images (mostly white background).  That wrong offset
+    //             was accepted and accumulated into a visible drift/step in the stitch.
+    //
+    // Fix:        always use tryHybridRegistration() which internally:
+    //               a) runs phase correlation
+    //               b) if phase confidence < 0.30 → also runs ORB
+    //               c) if both agree (< 15px diff): use weighted average (most accurate)
+    //               d) if they disagree: prefer ORB (rotation-invariant, more robust
+    //                  on sparse staining images)
+    //             ORB only fires on uncertain frames, so the extra cost is minimal.
     cv::Point2d offset;
     double confidence = 0.0;
-    bool phaseOk = tryPhaseCorrelation(gray, offset, confidence);
-    result.phaseConfidence = confidence;
-
     bool translationFound = false;
 
-    if (phaseOk) {
-        translationFound = true;
-        result.movement = std::sqrt(offset.x * offset.x + offset.y * offset.y);
-    } else {
-        result.featurelessArea = true;
+    if (cfg.enableORBFallback) {
+        // Low-texture detection: blurScore < 200 means sparse staining / mostly white frame.
+        // Phase correlation is unreliable here (false peaks on blank background).
+        // strictMode forces ORB to always verify the phase result.
+        bool lowTexture = (result.blurScore > 0.0 && result.blurScore < 200.0);
 
-        // 5. Fallback to ORB if phase correlation fails
-        if (cfg.enableORBFallback) {
-            int matchCount = 0;
-            bool orbOk = tryORBFallback(frame, offset, matchCount);
-            if (orbOk) {
-                translationFound = true;
-                result.movement = std::sqrt(offset.x * offset.x + offset.y * offset.y);
-            }
+        bool hybridOk = tryHybridRegistration(gray, offset, confidence, lowTexture);
+        result.phaseConfidence = confidence;
+        if (hybridOk) {
+            translationFound = true;
+            result.movement = std::sqrt(offset.x * offset.x + offset.y * offset.y);
+        } else {
+            result.featurelessArea = true;
+        }
+    } else {
+        // Phase only (ORB disabled in config)
+        bool phaseOk = tryPhaseCorrelation(gray, offset, confidence);
+        result.phaseConfidence = confidence;
+        if (phaseOk) {
+            translationFound = true;
+            result.movement = std::sqrt(offset.x * offset.x + offset.y * offset.y);
+        } else {
+            result.featurelessArea = true;
         }
     }
 
@@ -412,6 +460,34 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
             }
         }
 
+        // Soft tracking reset — applies in BOTH preview and stitching modes.
+        //
+        // On sparse slides (cytology, IHC with mostly-white background) the camera
+        // frequently passes over featureless regions where phase correlation AND ORB
+        // both fail to find matches.  In stitching mode the old code never reset the
+        // reference, so consecutiveFailures_ grew without bound and the scan
+        // effectively froze: the canvas stopped accumulating tiles even though the
+        // user continued scanning.
+        //
+        // Fix: after 30 consecutive failures (≈0.5 s at 60 fps), unconditionally
+        // reset the phase-correlation reference to the current frame.  This allows
+        // the correlator to re-lock onto whatever the camera sees next.
+        //
+        // globalPosition_ is deliberately NOT reset.  Tile coordinates for the
+        // resumed scan will be relative to the last successfully tracked position,
+        // maintaining spatial continuity with the existing canvas even across the gap.
+        if (consecutiveFailures_ > 30) {
+            if (isBlurry) {
+                correlator_.setReference(gray);          // coarse only — don't store blurry original
+            } else {
+                correlator_.setReferenceWithOriginal(gray);
+            }
+            lastFrame_ = gray;
+            consecutiveFailures_ = 0;
+            trackingLost_ = false;
+            return result;
+        }
+
         result.trackingLost = true;
         result.matchFailed = true;
         return result;
@@ -426,15 +502,71 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
         // the threshold is reached.
         return result;
     }
-    if (result.movement > cfg.maxMovement) {
-        result.tooMuchMovement = true;
-        // Mặc dù di chuyển nhanh, ta vẫn KHÔNG return để tránh bị bỏ dở (gap đen).
-        // Nếu thuật toán đã track thành công (tìm ra translation), ta cứ cho phép ghép ảnh.
+    // Dynamic maxMovement: 80 % of the phase correlator's unambiguous range.
+    //
+    // The original hardcoded 400 px was calibrated for a ≈ 998-pixel-wide camera
+    // (Nyquist ≈ 499 px).  For widescreen cameras (2048 × 1080, 1920 × 1080 …)
+    // the Nyquist limit is much larger (up to 1024 px for 2048 px wide), so
+    // 400 px blocked perfectly valid inter-row Y movements of 500–800 px — the
+    // position was frozen at the old Y value and every new-row tile landed in
+    // the wrong place (the Y-axis misalignment bug).
+    //
+    // Fix: compute the actual unambiguous range from the live frame dimensions
+    // and use 80 % of that as the effective tooMuchMovement gate.
+    {
+        double phaseScale = std::min(
+            static_cast<double>(cfg.phaseProcessingWidth)  / frame.cols,
+            static_cast<double>(cfg.phaseProcessingHeight) / frame.rows);
+        double nyquist = (cfg.phaseProcessingWidth / 2.0) / phaseScale;  // e.g. 1024 px for 2048-wide camera
+        double effectiveMax = std::min(nyquist * 0.80, static_cast<double>(cfg.maxMovement) * 2.0);
+        // cfg.maxMovement * 2 caps the expansion so very-high-res cameras don't
+        // silently accept huge jumps that the rest of the pipeline isn't tuned for.
+        if (result.movement > effectiveMax) {
+            result.tooMuchMovement = true;
+        }
     }
 
-    // 8. Update global position
+    // 8. Update global position (always — even for fast movement, so tracking stays valid).
+    // The position must be updated BEFORE the tooMuchMovement early-return so that
+    // large-but-valid inter-row movements (e.g. 600 px downward between scan rows)
+    // are correctly accumulated.  The reference is also updated below so the
+    // correlator re-locks from the new camera position on the very next frame.
     globalPosition_.x += offset.x;
     globalPosition_.y += offset.y;
+
+    // 8c. Reject tile for excessive movement.
+    if (result.tooMuchMovement) {
+        correlator_.setReference(gray);
+        lastFrame_ = gray;
+        consecutiveFailures_ = 0;
+        trackingLost_ = false;
+        return result;
+    }
+
+    // 8b. Canvas-anchor correction — refine accumulated drift when returning to a
+    //     previously-scanned area.  Phase-correlates the current camera frame against
+    //     the rendered canvas at the estimated position; if the match is confident,
+    //     the correction is applied to globalPosition_.
+    if (stitchingEnabled_.load(std::memory_order_acquire) && tileCount_ >= 5) {
+        cv::Point2d canvasCorrection;
+        if (tryCanvasAnchor(gray, canvasCorrection)) {
+            globalPosition_.x += canvasCorrection.x;
+            globalPosition_.y += canvasCorrection.y;
+
+            double corrMag = std::hypot(canvasCorrection.x, canvasCorrection.y);
+            if (corrMag > 15.0) {
+                // Large absolute correction: reset phase tracking to re-sync from
+                // the corrected position and skip insertion this frame.
+                correlator_.setReference(gray);
+                lastFrame_ = gray;
+                consecutiveFailures_ = 0;
+                trackingLost_ = false;
+                int guard = (corrMag > 150.0) ? 5 : 3;
+                postRelocGuardFrames_ = std::max(postRelocGuardFrames_, guard);
+                return result;
+            }
+        }
+    }
 
     // 9. Count down post-relocalization guard before allowing tile insertion
     if (postRelocGuardFrames_ > 0) {
@@ -448,31 +580,123 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
         return result;
     }
 
-    if (!isBlurry && stitchingEnabled_.load(std::memory_order_acquire)) {
-        // 10. Apply subtle contrast enhancement before tile insertion.
-        //     This makes tissue details pop (darks darker, lights brighter)
-        //     matching the visual quality of professional scanning software.
-        //     alpha=1.10 + beta=-12 creates an S-curve effect at pixel ~120.
-        //     Cost: <0.5ms (in-place convertTo on the cropped frame).
-        cv::Mat enhanced;
-        frame.convertTo(enhanced, -1, 1.10, -12);
+    // 10. Confidence gate: require decent phase confidence before inserting a tile.
+    //     Low confidence (0.12–0.18) means position estimate is uncertain; the tile
+    //     would land at the wrong spot and create ghost/seam artifacts.
+    //     Exception: if ORB fallback was used (featurelessArea) we have no confidence
+    //     score → allow insert (ORB already verified via RANSAC inliers).
+    // Adaptive confidence gate: stricter in low-texture regions.
+    // blurScore < 200 = sparse staining (mostly white) → phase correlation unreliable
+    //   → require 0.35 confidence (ORB-verified or high-confidence phase)
+    // blurScore >= 200 = good texture → 0.25 is sufficient
+    bool lowTexture = (result.blurScore > 0.0 && result.blurScore < 200.0);
+    double confGate = lowTexture ? 0.35 : 0.25;  // raised: coarse-to-fine reliably reaches 0.30+
+                                                   // on good frames; tighter gate cuts false peaks
 
-        // Tự động làm nét thêm ảnh (ưu tiên quang học)
-        enhanced = sharpenForScan(enhanced);
+    bool goodConfidence = result.featurelessArea
+                       || (result.phaseConfidence >= confGate);
 
-        insertTile(enhanced, globalPosition_);
-        result.captured = true;
+    if (!isBlurry && goodConfidence && stitchingEnabled_.load(std::memory_order_acquire)) {
+        // Proximity guard: after the scan has some tiles, a position that is completely
+        // isolated from all existing tiles with only moderate confidence is a strong
+        // signal of a wrong phase/ORB estimate.  Require either:
+        //   (a) at least one tile within a 3-frame neighbourhood (normal scan progression), OR
+        //   (b) high confidence (≥ 0.50) even if isolated (rare but legitimate large jump).
+        bool allowInsert = true;
+        if (tileCount_ >= 10) {
+            const int OFF = 50000;
+            int sx = static_cast<int>(std::round(globalPosition_.x)) + OFF - frame.cols;
+            int sy = static_cast<int>(std::round(globalPosition_.y)) + OFF - frame.rows;
+            float nearby = pyramid_->getContentFraction(sx, sy, frame.cols * 3, frame.rows * 3);
+            // Block if isolated position with low confidence
+            if (nearby < 0.02f && result.phaseConfidence < 0.50) {
+                allowInsert = false;
+            }
+            // Block re-insertion into already well-covered areas when confidence is not very high.
+            // Without this, returning the lens over a scanned region re-inserts tiles at
+            // slightly-drifted positions and degrades the existing stitched image.
+            if (nearby > 0.65f && result.phaseConfidence < 0.80) {
+                allowInsert = false;
+            }
+        }
+
+        if (allowInsert) {
+            // ── Grid-snap: override position with exact cell coordinate ──────
+            // When grid-snap is enabled, quantise the phase-correlation estimate
+            // to the nearest cell on a regular overlap grid.  This removes ALL
+            // cumulative drift and gives every tile a deterministic position
+            // regardless of scan direction (left→right or right→left).
+            cv::Point2d insertPos = globalPosition_;
+            if (cfg.enableGridSnap && frame.cols > 0 && frame.rows > 0) {
+                double cellW = frame.cols * (1.0 - cfg.gridOverlap);
+                double cellH = frame.rows * (1.0 - cfg.gridOverlap);
+                if (cellW > 1.0 && cellH > 1.0) {
+                    long col = std::lround(insertPos.x / cellW);
+                    long row = std::lround(insertPos.y / cellH);
+                    insertPos.x = col * cellW;
+                    insertPos.y = row * cellH;
+
+                    // Skip cell if already occupied.
+                    // We use a dedicated set instead of getContentFraction() because
+                    // insertIntoLevel0() only writes pyramid tiles FULLY covered by
+                    // the camera frame (~3×4 out of ~5×5 tiles for a 998×1080 frame),
+                    // giving a fraction of 0.25–0.48 — consistently below the 0.5
+                    // threshold, so that check never fires and cells get re-inserted.
+                    uint64_t cellKey = encodeSnapCell(col, row);
+                    if (snapOccupied_.count(cellKey)) {
+                        // Anchor globalPosition_ to the snapped coordinate so drift
+                        // doesn't accumulate while the camera lingers over this cell.
+                        globalPosition_ = insertPos;
+                        goto update_reference;
+                    }
+                }
+            }
+            // ─────────────────────────────────────────────────────────────────
+
+            // Mild contrast boost — keep it very subtle to avoid inter-tile
+            //     brightness mismatch that shows as visible seam patches.
+            {
+                cv::Mat enhanced;
+                frame.convertTo(enhanced, -1, 1.04, -5);
+                enhanced = sharpenForScan(enhanced);
+                insertTile(enhanced, insertPos, result.blurScore);
+                result.captured = true;
+                // Grid-snap: anchor globalPosition_ to the snapped coordinate
+                // so the next phase-correlation starts from the exact grid cell,
+                // not from the drifted phase-correlation estimate.
+                if (cfg.enableGridSnap) {
+                    globalPosition_ = insertPos;
+                    double cellW = frame.cols * (1.0 - cfg.gridOverlap);
+                    double cellH = frame.rows * (1.0 - cfg.gridOverlap);
+                    if (cellW > 1.0 && cellH > 1.0) {
+                        long col = std::lround(insertPos.x / cellW);
+                        long row = std::lround(insertPos.y / cellH);
+                        snapOccupied_.insert(encodeSnapCell(col, row));
+                    }
+                }
+            }
+        }
     }
+    update_reference:
 
-    // 11. Update reference for next frame
-    correlator_.setReference(gray);
+    // 11. Update reference for next frame.
+    // Clear frames store the full-resolution original so coarse-to-fine can refine
+    // to sub-pixel accuracy on the next frame. Blurry frames only update the coarse
+    // DFT (needed to keep tracking locked through motion blur) but must NOT overwrite
+    // the original reference — correlating against a blurry original in the fine pass
+    // would produce a worse result than the coarse pass alone.
+    if (isBlurry) {
+        correlator_.setReference(gray);
+    } else {
+        correlator_.setReferenceWithOriginal(gray);
+    }
     lastFrame_ = gray;
     consecutiveFailures_ = 0;
     trackingLost_ = false;
 
     // 12. Keyframe storage — only when stitching; in preview mode tileCount_=0 always
-    if (cfg.enableRelocalization && stitchingEnabled_.load(std::memory_order_acquire) &&
-        tileCount_ > 0 && (tileCount_ % cfg.keyframeInterval == 0)) {
+    if (cfg.enableRelocalization && stitchingEnabled_.load(std::memory_order_acquire)
+        && tileCount_ > 0 && (tileCount_ % cfg.keyframeInterval == 0)) {
         storeKeyframe(gray, globalPosition_);
     }
 
@@ -588,9 +812,15 @@ bool StitcherPipeline::tryPhaseCorrelation(const cv::Mat& current,
                                             double& confidence) {
     if (!correlator_.hasReference()) return false;
 
-    // Single-pass phase correlation — no coarse-to-fine refinement.
-    // The 512×512 DFT is sufficient for typical slide movements.
-    RegistrationResult reg = correlator_.estimateFromReference(current);
+    // Use coarse-to-fine when a full-resolution original reference is available.
+    // This catches sub-pixel drift that single-pass DFT misses: coarse pass
+    // gives integer-pixel position, fine pass at full resolution corrects the
+    // residual to < 0.5px. On frames without an original reference stored
+    // (blurry or tracking-reset frames), fall back to single-pass.
+    RegistrationResult reg = correlator_.hasOriginalReference()
+        ? correlator_.estimateCoarseToFineFromReference(current)
+        : correlator_.estimateFromReference(current);
+
     confidence = reg.confidence;
 
     if (!reg.valid) return false;
@@ -702,7 +932,8 @@ bool StitcherPipeline::tryORBFallback(const cv::Mat& current,
 
 bool StitcherPipeline::tryHybridRegistration(const cv::Mat& frame,
                                               cv::Point2d& offset,
-                                              double& confidence) {
+                                              double& confidence,
+                                              bool strictMode) {
     PipelineConfig cfg;
     {
         std::lock_guard<std::mutex> lk(configMutex_);
@@ -714,8 +945,14 @@ bool StitcherPipeline::tryHybridRegistration(const cv::Mat& frame,
     double phaseConf = 0;
     bool phaseOk = tryPhaseCorrelation(frame, phaseOffset, phaseConf);
 
-    // Step 2: If phase confidence is high, trust it directly
-    if (phaseOk && phaseConf > 0.30) {
+    // Step 2: Trust phase correlation directly only when confidence is high enough.
+    // strictMode (low-texture regions, blurScore < 200): raise the bar to 0.45 —
+    // mostly-white frames produce false phase peaks at confidence 0.20–0.35;
+    // ORB must cross-verify before we trust the result.
+    // Normal mode: 0.30 is sufficient when the image has adequate texture.
+    const double phaseOnlyThreshold = strictMode ? 0.45 : 0.30;
+
+    if (phaseOk && phaseConf > phaseOnlyThreshold) {
         offset = phaseOffset;
         confidence = phaseConf;
         return true;
@@ -742,7 +979,11 @@ bool StitcherPipeline::tryHybridRegistration(const cv::Mat& frame,
         double dy = phaseOffset.y - orbOffset.y;
         double disagreement = std::sqrt(dx * dx + dy * dy);
 
-        if (disagreement < 15.0) {
+        // In strict mode (low texture), require tighter agreement (20px vs 15px)
+        // because both methods are less reliable and a 15px diff might be noise.
+        const double agreeThreshold = strictMode ? 20.0 : 15.0;
+
+        if (disagreement < agreeThreshold) {
             // They agree — weighted average favoring the method with more certainty
             double phaseW = phaseConf;
             double orbW = std::min(1.0, orbMatches / 30.0);
@@ -750,15 +991,24 @@ bool StitcherPipeline::tryHybridRegistration(const cv::Mat& frame,
             offset.x = (phaseOffset.x * phaseW + orbOffset.x * orbW) / totalW;
             offset.y = (phaseOffset.y * phaseW + orbOffset.y * orbW) / totalW;
             confidence = std::min(1.0, (phaseConf + orbW) / 2.0);
+        } else if (disagreement > agreeThreshold * 5.0) {
+            // Very large disagreement (>100px in strict mode, >75px normal) —
+            // both estimates are unreliable on this frame (e.g. ORB matched wrong
+            // row on sparse IHC slide). Trusting either would cause a large jump.
+            // Return false so the caller triggers tracking-loss handling instead.
+            return false;
         } else {
-            // Disagreement — prefer the method with higher reliability
+            // Moderate disagreement — prefer phase correlation (translation-only,
+            // less prone to false row-to-row matching on sparse slides) over ORB.
             double orbConf = std::min(1.0, orbMatches / 25.0);
-            if (phaseConf > 0.20 && phaseConf > orbConf) {
+            if (phaseOk && phaseConf > 0.15) {
                 offset = phaseOffset;
                 confidence = phaseConf * 0.8;
-            } else {
+            } else if (orbConf > phaseConf) {
                 offset = orbOffset;
-                confidence = orbConf;
+                confidence = orbConf * 0.8;
+            } else {
+                return false;
             }
         }
         return true;
@@ -779,7 +1029,7 @@ bool StitcherPipeline::tryHybridRegistration(const cv::Mat& frame,
 // Tile Insertion
 // ════════════════════════════════════════════════════════════════
 
-void StitcherPipeline::insertTile(const cv::Mat& frame, const cv::Point2d& position) {
+void StitcherPipeline::insertTile(const cv::Mat& frame, const cv::Point2d& position, double blurScore) {
     // Canvas offset: map world position to pyramid coordinates
     // Pyramid uses non-negative coordinates internally
     static constexpr int CANVAS_OFFSET = 50000;
@@ -789,7 +1039,7 @@ void StitcherPipeline::insertTile(const cv::Mat& frame, const cv::Point2d& posit
     // NOTE: Frame-level exposure compensation is already done in preprocessFrame()
     // via compensateExposure() which uses per-channel EMA gains. No additional
     // gain correction needed here — doing it per-tile caused bright/dark squares.
-    std::vector<TileCoord> modified = pyramid_->insertImage(frame, px, py);
+    std::vector<TileCoord> modified = pyramid_->insertImage(frame, px, py, blurScore);
 
     tileCount_++;
     tilePositions_.push_back(position);
@@ -799,6 +1049,108 @@ void StitcherPipeline::insertTile(const cv::Mat& frame, const cv::Point2d& posit
     event.modifiedTiles = std::move(modified);
     event.worldPosition = position;
     emit tilesInserted(event);
+}
+
+// ════════════════════════════════════════════════════════════════
+// Canvas-Anchor Position Correction
+// ════════════════════════════════════════════════════════════════
+
+bool StitcherPipeline::tryCanvasAnchor(const cv::Mat& gray, cv::Point2d& correction) {
+    static constexpr int   CANVAS_OFFSET  = 50000;
+    // MIN_COVERAGE: minimum tile-existence fraction at the ESTIMATED position.
+    //
+    // History:  0.45 (original) caused noise drift — anchor fired every frame
+    //           during forward scanning and applied small wrong corrections.
+    //           0.80 (later)    fixed the noise but broke return-to-area:
+    //           a drift of ~400 px pushes the estimated position far enough that
+    //           coverage at the drifted estimate drops below 0.80, so the anchor
+    //           never fires when the user comes back after a long detour.
+    //
+    // Current:  0.50 allows the anchor to fire for drifts up to ~50 % of the
+    //           frame width (≈ 1000 px on a 2048-wide camera).  The old noise
+    //           problem is suppressed by raising MIN_CORRECTION and MIN_CONF below.
+    static constexpr float MIN_COVERAGE   = 0.50f;
+    // MIN_CORRECTION: 10 px.  Filters sub-pixel noise while still catching the
+    // 10–300 px drift that builds up when the user scans the same area twice or
+    // returns after a detour.  MIN_CONF (below) is the primary noise gate now.
+    static constexpr double MIN_CORRECTION = 10.0;
+    // MIN_CONF: 0.55.  High enough to reject false phase peaks on sparse slides
+    // (mostly-white cytology), low enough to pass a genuine texture match
+    // between camera and canvas when the user is back in a scanned region.
+    static constexpr double MIN_CONF      = 0.55;
+    static constexpr double MAX_CORR      = 400.0;
+    static constexpr int   CORR_SIZE      = 512;
+
+    int estX = static_cast<int>(std::round(globalPosition_.x)) + CANVAS_OFFSET;
+    int estY = static_cast<int>(std::round(globalPosition_.y)) + CANVAS_OFFSET;
+
+    float coverage = pyramid_->getContentFraction(estX, estY, gray.cols, gray.rows);
+    if (coverage < MIN_COVERAGE) return false;
+
+    cv::Mat canvasRegion = pyramid_->getCanvasRegion(estX, estY, gray.cols, gray.rows);
+    if (canvasRegion.empty()) return false;
+
+    cv::Mat canvasGray;
+    cv::cvtColor(canvasRegion, canvasGray, cv::COLOR_BGR2GRAY);
+
+    cv::Mat contentMask;
+    cv::threshold(canvasGray, contentMask, 8, 255, cv::THRESH_BINARY);
+    double actualCoverage = static_cast<double>(cv::countNonZero(contentMask))
+                          / static_cast<double>(canvasGray.rows * canvasGray.cols);
+    if (actualCoverage < 0.50) return false;  // consistent with MIN_COVERAGE above
+
+    double canvasMean = cv::mean(canvasGray, contentMask)[0];
+    canvasGray.setTo(cv::Scalar(static_cast<uchar>(canvasMean)), ~contentMask);
+
+    cv::Mat canvasSmall, frameSmall;
+    cv::resize(canvasGray, canvasSmall, cv::Size(CORR_SIZE, CORR_SIZE), 0, 0, cv::INTER_AREA);
+    cv::resize(gray,       frameSmall,  cv::Size(CORR_SIZE, CORR_SIZE), 0, 0, cv::INTER_AREA);
+
+    cv::Mat smallMask;
+    cv::resize(contentMask, smallMask, cv::Size(CORR_SIZE, CORR_SIZE), 0, 0, cv::INTER_NEAREST);
+    cv::normalize(canvasSmall, canvasSmall, 0, 255, cv::NORM_MINMAX, -1, smallMask);
+    cv::normalize(frameSmall,  frameSmall,  0, 255, cv::NORM_MINMAX);
+
+    // CLAHE on both images before phase correlation.
+    // Without CLAHE, sparse cytology slides (mostly white background) produce
+    // a near-flat signal → cross-power spectrum has no dominant peak → confidence
+    // stays below MIN_CONF even when the camera is directly over a matching tile.
+    // CLAHE amplifies local contrast (cell edges, stain gradients) in both images
+    // identically, giving the phase correlator enough texture to find a reliable peak.
+    {
+        auto clahe = cv::createCLAHE(2.0, cv::Size(8, 8));
+        clahe->apply(canvasSmall, canvasSmall);
+        clahe->apply(frameSmall,  frameSmall);
+    }
+
+    cv::Mat canvasF, frameF;
+    canvasSmall.convertTo(canvasF, CV_64F);
+    frameSmall.convertTo(frameF,  CV_64F);
+
+    if (canvasAnchorHann_.empty() ||
+        canvasAnchorHann_.rows != CORR_SIZE || canvasAnchorHann_.cols != CORR_SIZE) {
+        cv::createHanningWindow(canvasAnchorHann_, cv::Size(CORR_SIZE, CORR_SIZE), CV_64F);
+    }
+
+    double conf = 0.0;
+    cv::Point2d rawOffset = cv::phaseCorrelate(canvasF, frameF, canvasAnchorHann_, &conf);
+
+    if (conf < MIN_CONF) return false;
+
+    correction.x = rawOffset.x * (static_cast<double>(gray.cols) / CORR_SIZE);
+    correction.y = rawOffset.y * (static_cast<double>(gray.rows) / CORR_SIZE);
+
+    double corrMag = std::hypot(correction.x, correction.y);
+
+    // Ignore tiny corrections — noise from phase-correlating nearly-identical frames.
+    if (corrMag < MIN_CORRECTION) return false;
+
+    // Large corrections require higher confidence to avoid false jumps.
+    if (corrMag > 100.0 && conf < 0.60) return false;
+
+    if (corrMag > MAX_CORR) return false;
+
+    return true;
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -1025,10 +1377,14 @@ cv::Mat StitcherPipeline::compensateExposure(const cv::Mat& frame) {
 
     if (referenceBrightness_ < 0) {
         double meanBright = (frameMean[0] + frameMean[1] + frameMean[2]) / 3.0;
-        // Skip frames that are nearly saturated (out-of-focus / no sample) —
-        // they have no channel variation and would produce a bad reference.
-        if (meanBright > 230.0) return frame;
-        // Good frame: store as reference for future compensation
+        // Skip nearly-saturated frames (no tissue, all-white background).
+        // Using a white background frame as the reference would cause the
+        // compensation to try to push every cell frame back toward white,
+        // making cell-dense areas appear washed out.
+        // Require meanBright in [30, 200]: not too dark (off-slide) and not
+        // too bright (pure background).  Wait for a frame that actually has
+        // tissue content before locking the reference.
+        if (meanBright > 200.0 || meanBright < 30.0) return frame;
         referenceBrightness_ = meanBright;
         referenceMeanBGR_ = frameMean;
         return frame;
@@ -1055,8 +1411,19 @@ cv::Mat StitcherPipeline::compensateExposure(const cv::Mat& frame) {
     gainG = std::clamp(gainG, 0.7, 1.4);
     gainR = std::clamp(gainR, 0.7, 1.4);
 
-    // Smooth gain transitions using exponential moving average
-    double alpha = (diff > cfg.exposureChangeThreshold) ? cfg.exposureAlpha : 0.1;
+    // Smooth gain transitions using exponential moving average.
+    //
+    // Alpha logic — was previously inverted (fast update on large diff):
+    //   Large diff = frame very different from reference (e.g. white background
+    //   between scan rows). These frames should NOT pull the gain history quickly
+    //   or the compensation drifts toward white-frame values and the next cell
+    //   area appears darker / differently toned.
+    //   Small diff = frame similar to reference (normal cell scanning). These
+    //   frames CAN update the gain quickly to track genuine lamp drift.
+    //
+    //   diff > threshold → suspicious frame (white BG) → slow update (0.05)
+    //   diff < threshold → normal cell frame             → fast  update (exposureAlpha)
+    double alpha = (diff > cfg.exposureChangeThreshold) ? 0.05 : cfg.exposureAlpha;
     exposureGainBGR_[0] = exposureGainBGR_[0] * (1.0 - alpha) + gainB * alpha;
     exposureGainBGR_[1] = exposureGainBGR_[1] * (1.0 - alpha) + gainG * alpha;
     exposureGainBGR_[2] = exposureGainBGR_[2] * (1.0 - alpha) + gainR * alpha;

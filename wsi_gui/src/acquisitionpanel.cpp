@@ -1,4 +1,5 @@
 #include "acquisitionpanel.h"
+#include "language_manager.h"
 #include <camera_acquisition.h>
 #include <stitching_canvas.h>
 #include <manual_stitcher.h>
@@ -192,49 +193,68 @@ void AcquisitionPanel::setupUI() {
     auto* layout = new QVBoxLayout(this);
 
     // Settings group
-    auto* settingsGroup = new QGroupBox("Stitching Settings");
-    auto* settingsLayout = new QFormLayout(settingsGroup);
+    settingsGroup_ = new QGroupBox();
+    auto* settingsLayout = new QFormLayout(settingsGroup_);
 
     blurThreshold_ = new QDoubleSpinBox();
     blurThreshold_->setRange(5.0, 500.0);
-    blurThreshold_->setValue(60.0); // Reject motion-blurred frames — higher = stricter
-    blurThreshold_->setToolTip("Blur detection threshold (higher = stricter)");
-    settingsLayout->addRow("Blur Threshold:", blurThreshold_);
+    blurThreshold_->setValue(60.0);
+    blurThresholdLbl_ = new QLabel();
+    settingsLayout->addRow(blurThresholdLbl_, blurThreshold_);
 
     minMovement_ = new QDoubleSpinBox();
     minMovement_->setRange(5.0, 200.0);
-    minMovement_->setValue(15.0);  // Dense overlap like ToupView Pro-Scan
+    minMovement_->setValue(15.0);
     minMovement_->setSuffix(" px");
-    minMovement_->setToolTip("Minimum movement to capture new tile (15-50px recommended)");
-    settingsLayout->addRow("Min Movement:", minMovement_);
+    minMovementLbl_ = new QLabel();
+    settingsLayout->addRow(minMovementLbl_, minMovement_);
 
     maxMovement_ = new QDoubleSpinBox();
-    maxMovement_->setRange(100.0, 3000.0); // Nới lỏng trần chặn lia kính
-    maxMovement_->setValue(1200.0); // Cho phép vẩy tay lia xa và nhanh hơn
+    // Phase correlation wraps (gives wrong offsets) above ~499px for the default 768px processing window.
+    // Cap UI range at 499 to prevent accepting wrapped/incorrect position estimates.
+    maxMovement_->setRange(100.0, 499.0);
+    maxMovement_->setValue(400.0);
     maxMovement_->setSuffix(" px");
-    maxMovement_->setToolTip("Maximum movement per frame (for natural hand scanning)");
-    settingsLayout->addRow("Max Movement:", maxMovement_);
+    maxMovementLbl_ = new QLabel();
+    settingsLayout->addRow(maxMovementLbl_, maxMovement_);
 
     minMatches_ = new QSpinBox();
     minMatches_->setRange(3, 50);
     minMatches_->setValue(6);
-    minMatches_->setToolTip("Minimum feature matches (lower = faster, works with featureless areas)");
-    settingsLayout->addRow("Min Matches:", minMatches_);
+    minMatchesLbl_ = new QLabel();
+    settingsLayout->addRow(minMatchesLbl_, minMatches_);
 
-    layout->addWidget(settingsGroup);
+    // Grid snap
+    gridSnapLbl_ = new QLabel();
+    gridSnapCheck_ = new QCheckBox();
+    gridSnapCheck_->setChecked(false);
+    settingsLayout->addRow(gridSnapLbl_, gridSnapCheck_);
+
+    gridOverlapLbl_ = new QLabel();
+    gridOverlapSpin_ = new QDoubleSpinBox();
+    gridOverlapSpin_->setRange(0.0, 50.0);
+    gridOverlapSpin_->setValue(20.0);
+    gridOverlapSpin_->setSuffix(" %");
+    gridOverlapSpin_->setSingleStep(5.0);
+    settingsLayout->addRow(gridOverlapLbl_, gridOverlapSpin_);
+
+    layout->addWidget(settingsGroup_);
 
     // Connect settings changes
     connect(blurThreshold_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &AcquisitionPanel::updateConfig);
     connect(minMovement_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &AcquisitionPanel::updateConfig);
     connect(maxMovement_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &AcquisitionPanel::updateConfig);
     connect(minMatches_, QOverload<int>::of(&QSpinBox::valueChanged), this, &AcquisitionPanel::updateConfig);
+    connect(gridSnapCheck_, &QCheckBox::toggled, this, &AcquisitionPanel::updateConfig);
+    connect(gridOverlapSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &AcquisitionPanel::updateConfig);
 
     // Post-processing group
-    auto* postProcessGroup = new QGroupBox("Post-processing");
-    auto* postProcessLayout = new QFormLayout(postProcessGroup);
+    postProcessGroup_ = new QGroupBox();
+    auto* postProcessLayout = new QFormLayout(postProcessGroup_);
 
-    // Helper lambda: create a labeled slider row
-    auto makeSliderRow = [&](const QString& label, QSlider*& slider, QLabel*& valueLabel) {
+    // Helper lambda: create a labeled slider row (stores label pointer for retranslation)
+    auto makeSliderRow = [&](QLabel*& lbl, QSlider*& slider, QLabel*& valueLabel) {
+        lbl = new QLabel();
         auto* row = new QHBoxLayout();
         slider = new QSlider(Qt::Horizontal);
         slider->setRange(-100, 100);
@@ -245,18 +265,17 @@ void AcquisitionPanel::setupUI() {
         valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         row->addWidget(slider);
         row->addWidget(valueLabel);
-        postProcessLayout->addRow(label, row);
+        postProcessLayout->addRow(lbl, row);
     };
 
-    makeSliderRow("Brightness:", brightnessSlider_, brightnessValueLabel_);
-    makeSliderRow("Contrast:",   contrastSlider_,   contrastValueLabel_);
-    makeSliderRow("Saturation:", saturationSlider_,  saturationValueLabel_);
+    makeSliderRow(brightnessLbl_, brightnessSlider_, brightnessValueLabel_);
+    makeSliderRow(contrastLbl_,   contrastSlider_,   contrastValueLabel_);
+    makeSliderRow(saturationLbl_, saturationSlider_, saturationValueLabel_);
 
-    resetPostProcessBtn_ = new QPushButton("Reset");
-    resetPostProcessBtn_->setToolTip("Reset brightness, contrast and saturation to defaults");
+    resetPostProcessBtn_ = new QPushButton();
     postProcessLayout->addRow("", resetPostProcessBtn_);
 
-    layout->addWidget(postProcessGroup);
+    layout->addWidget(postProcessGroup_);
 
     // Connect post-processing sliders
     connect(brightnessSlider_, &QSlider::valueChanged, this, [this](int v) {
@@ -278,58 +297,71 @@ void AcquisitionPanel::setupUI() {
     });
 
     // Control group
-    auto* controlGroup = new QGroupBox("Control");
-    auto* controlLayout = new QVBoxLayout(controlGroup);
+    controlGroup_ = new QGroupBox();
+    auto* controlLayout = new QVBoxLayout(controlGroup_);
 
     auto* btnRow = new QHBoxLayout();
-    startBtn_ = new QPushButton("Start Scanning");
+    startBtn_ = new QPushButton();
     startBtn_->setProperty("cssClass", "success");
     startBtn_->setMinimumHeight(32);
-    stopBtn_ = new QPushButton("Stop");
+    stopBtn_ = new QPushButton();
     stopBtn_->setProperty("cssClass", "danger");
     stopBtn_->setMinimumHeight(32);
     stopBtn_->setEnabled(false);
-    resetBtn_ = new QPushButton("Reset");
+    resetBtn_ = new QPushButton();
     resetBtn_->setMinimumHeight(32);
     btnRow->addWidget(startBtn_);
     btnRow->addWidget(stopBtn_);
     btnRow->addWidget(resetBtn_);
     controlLayout->addLayout(btnRow);
 
-    layout->addWidget(controlGroup);
+    layout->addWidget(controlGroup_);
 
     // Status group
-    auto* statusGroup = new QGroupBox("Real-time Status");
-    auto* statusLayout = new QFormLayout(statusGroup);
+    statusGroup_ = new QGroupBox();
+    auto* statusLayout = new QFormLayout(statusGroup_);
 
-    statusLabel_ = new QLabel("Ready - Click Start to begin scanning");
+    statusLabel_ = new QLabel();
     statusLabel_->setStyleSheet("QLabel { font-weight: bold; color: #c9d1d9; }");
     statusLabel_->setWordWrap(true);
-    statusLayout->addRow("Status:", statusLabel_);
+    statusLabel_->setMinimumHeight(38);
+    statusLabel_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    statusRowLbl_ = new QLabel();
+    statusLayout->addRow(statusRowLbl_, statusLabel_);
 
     blurLabel_ = new QLabel("--");
-    statusLayout->addRow("Blur Score:", blurLabel_);
+    blurScoreRowLbl_ = new QLabel();
+    statusLayout->addRow(blurScoreRowLbl_, blurLabel_);
 
     movementLabel_ = new QLabel("--");
-    statusLayout->addRow("Movement:", movementLabel_);
+    movementRowLbl_ = new QLabel();
+    statusLayout->addRow(movementRowLbl_, movementLabel_);
 
     matchesLabel_ = new QLabel("--");
-    statusLayout->addRow("Matches:", matchesLabel_);
+    matchesRowLbl_ = new QLabel();
+    statusLayout->addRow(matchesRowLbl_, matchesLabel_);
 
     positionLabel_ = new QLabel("(0, 0)");
-    statusLayout->addRow("Position:", positionLabel_);
+    positionRowLbl_ = new QLabel();
+    statusLayout->addRow(positionRowLbl_, positionLabel_);
 
     tilesLabel_ = new QLabel("0");
     tilesLabel_->setProperty("cssClass", "value-large");
-    statusLayout->addRow("Tiles Captured:", tilesLabel_);
+    tilesCapturedRowLbl_ = new QLabel();
+    statusLayout->addRow(tilesCapturedRowLbl_, tilesLabel_);
 
-    layout->addWidget(statusGroup);
+    layout->addWidget(statusGroup_);
 
     layout->addStretch();
 
-    // Start button disabled until camera preview is live (blur scope shows data)
+    // Apply all translated strings once
+    retranslateUi();
+
+    // Register for future language switches
+    LanguageManager::instance().addCallback([this]() { retranslateUi(); });
+
     startBtn_->setEnabled(false);
-    updateStatusDisplay("Connect camera to begin", "#808080");
+    updateStatusDisplay(LM_TR("Kết nối camera để bắt đầu", "Connect camera to begin"), "#808080");
 
     // Connections
     connect(startBtn_, &QPushButton::clicked, this, &AcquisitionPanel::startScanning);
@@ -337,12 +369,67 @@ void AcquisitionPanel::setupUI() {
     connect(resetBtn_, &QPushButton::clicked, this, &AcquisitionPanel::resetCanvas);
 }
 
+void AcquisitionPanel::retranslateUi() {
+    settingsGroup_->setTitle(    LM_TR("Cài đặt ghép ảnh",  "Stitching Settings"));
+    postProcessGroup_->setTitle( LM_TR("Hậu xử lý",         "Post-processing"));
+    controlGroup_->setTitle(     LM_TR("Điều khiển",         "Control"));
+    statusGroup_->setTitle(      LM_TR("Trạng thái thực",    "Real-time Status"));
+
+    blurThresholdLbl_->setText(  LM_TR("Ngưỡng mờ:",         "Blur Threshold:"));
+    minMovementLbl_->setText(    LM_TR("Di chuyển tối thiểu:","Min Movement:"));
+    maxMovementLbl_->setText(    LM_TR("Di chuyển tối đa:",   "Max Movement:"));
+    minMatchesLbl_->setText(     LM_TR("Số khớp tối thiểu:",  "Min Matches:"));
+    brightnessLbl_->setText(     LM_TR("Độ sáng:",            "Brightness:"));
+    contrastLbl_->setText(       LM_TR("Độ tương phản:",      "Contrast:"));
+    saturationLbl_->setText(     LM_TR("Độ bão hòa:",         "Saturation:"));
+    statusRowLbl_->setText(      LM_TR("Trạng thái:",         "Status:"));
+    blurScoreRowLbl_->setText(   LM_TR("Điểm sắc nét:",       "Blur Score:"));
+    movementRowLbl_->setText(    LM_TR("Di chuyển:",          "Movement:"));
+    matchesRowLbl_->setText(     LM_TR("Độ tin cậy:",         "Confidence:"));
+    positionRowLbl_->setText(    LM_TR("Vị trí:",             "Position:"));
+    tilesCapturedRowLbl_->setText(LM_TR("Ảnh đã chụp:",       "Tiles Captured:"));
+
+    if (!startBtn_->isEnabled() && !isRunning_)
+        updateStatusDisplay(LM_TR("Kết nối camera để bắt đầu", "Connect camera to begin"), "#808080");
+    else if (startBtn_->isEnabled() && !isRunning_)
+        updateStatusDisplay(LM_TR("Đang xem trước - Nhấn Bắt đầu để quét",
+                                   "Preview live - Click Start to begin scanning"), "#c9d1d9");
+
+    gridSnapLbl_->setText(       LM_TR("Căn lưới:",        "Grid Snap:"));
+    gridOverlapLbl_->setText(    LM_TR("Overlap lưới:",    "Grid Overlap:"));
+    gridSnapCheck_->setToolTip(
+        LM_TR("Snap tile vào ô lưới gần nhất — loại bỏ drift, đúng tọa độ cho snake scan",
+              "Snap each tile to nearest grid cell — eliminates drift, correct coords for snake scan"));
+    gridOverlapSpin_->setToolTip(
+        LM_TR("Phần trăm chồng lên giữa các ô lưới (0-50%)",
+              "Overlap percentage between adjacent grid cells (0-50%)"));
+
+    blurThreshold_->setToolTip(  LM_TR("Ngưỡng phát hiện mờ (cao hơn = nghiêm ngặt hơn)",
+                                        "Blur detection threshold (higher = stricter)"));
+    minMovement_->setToolTip(    LM_TR("Di chuyển tối thiểu để chụp tile mới (15-50px)",
+                                        "Minimum movement to capture new tile (15-50px)"));
+    maxMovement_->setToolTip(    LM_TR("Di chuyển tối đa mỗi khung hình",
+                                        "Maximum movement per frame"));
+    minMatches_->setToolTip(     LM_TR("Số đặc trưng khớp tối thiểu (thấp hơn = nhanh hơn)",
+                                        "Minimum feature matches (lower = faster)"));
+
+    startBtn_->setText(          LM_TR("Bắt đầu quét", "Start Scanning"));
+    stopBtn_->setText(           LM_TR("Dừng",          "Stop"));
+    resetBtn_->setText(          LM_TR("Đặt lại",       "Reset"));
+    resetPostProcessBtn_->setText(LM_TR("Đặt lại",      "Reset"));
+    resetPostProcessBtn_->setToolTip(
+        LM_TR("Đặt lại độ sáng, tương phản và bão hòa về mặc định",
+              "Reset brightness, contrast and saturation to defaults"));
+}
+
 void AcquisitionPanel::setStartEnabled(bool enabled) {
     startBtn_->setEnabled(enabled);
     if (enabled && !isRunning_) {
-        updateStatusDisplay("Preview live - Click Start to begin scanning", "#c9d1d9");
+        updateStatusDisplay(LM_TR("Đang xem trước - Nhấn Bắt đầu để quét",
+                                   "Preview live - Click Start to begin scanning"), "#c9d1d9");
     } else if (!enabled) {
-        updateStatusDisplay("Waiting for camera preview...", "#808080");
+        updateStatusDisplay(LM_TR("Đang chờ xem trước camera...",
+                                   "Waiting for camera preview..."), "#808080");
     }
 }
 
@@ -367,7 +454,7 @@ void AcquisitionPanel::updatePreviewStatus(double blurScore, double movement, do
     movementLabel_->setText(QString::number(movement, 'f', 1) + " px");
     movementLabel_->setStyleSheet("QLabel { color: #80a880; }");
 
-    matchesLabel_->setText(QString("conf: %1").arg(confidence, 0, 'f', 2));
+    matchesLabel_->setText(LM_TR("Tin cậy: %1", "Conf: %1").arg(confidence, 0, 'f', 2));
     matchesLabel_->setStyleSheet(confidence > 0.15
         ? "QLabel { color: #80a880; }" : "QLabel { color: #c07070; }");
 }
@@ -412,7 +499,8 @@ void AcquisitionPanel::startScanning() {
     maxMovement_->setEnabled(false);
     minMatches_->setEnabled(false);
 
-    updateStatusDisplay("Scanning... Move the stage slowly", "#80a880");
+    updateStatusDisplay(LM_TR("Đang quét... Di chuyển bàn mẫu chậm",
+                              "Scanning... Move the stage slowly"), "#80a880");
 
     // NOTE: The new StitcherPipeline (owned by MainWindow) handles all frame
     // capture and stitching. We do NOT create a StitchWorker thread here.
@@ -452,7 +540,7 @@ void AcquisitionPanel::stopScanning() {
     maxMovement_->setEnabled(true);
     minMatches_->setEnabled(true);
 
-    updateStatusDisplay("Stopped", "#b0b0b0");
+    updateStatusDisplay(LM_TR("Đã dừng", "Stopped"), "#b0b0b0");
 
     // MainWindow::onAcquisitionCompleted() will stop the pipeline
     emit completed();
@@ -468,7 +556,7 @@ void AcquisitionPanel::resetCanvas() {
     blurLabel_->setText("--");
     movementLabel_->setText("--");
     matchesLabel_->setText("--");
-    updateStatusDisplay("Reset - Ready to scan", "#b0b0b0");
+    updateStatusDisplay(LM_TR("Đặt lại - Sẵn sàng quét", "Reset - Ready to scan"), "#b0b0b0");
     emit resetRequested();
 }
 
@@ -480,7 +568,7 @@ void AcquisitionPanel::onStitchResult(bool captured, bool tooBlurry, bool notEno
     QString blurText = QString::number(blurScore, 'f', 1);
     if (tooBlurry) {
         blurLabel_->setStyleSheet("QLabel { color: #c07070; }");
-        blurText += " (too blurry)";
+        blurText += LM_TR(" (quá mờ)", " (too blurry)");
     } else {
         blurLabel_->setStyleSheet("QLabel { color: #80a880; }");
     }
@@ -490,10 +578,10 @@ void AcquisitionPanel::onStitchResult(bool captured, bool tooBlurry, bool notEno
     QString moveText = QString::number(movement, 'f', 1) + " px";
     if (notEnoughMove) {
         movementLabel_->setStyleSheet("QLabel { color: #b0a060; }");
-        moveText += " (hold still)";
+        moveText += LM_TR(" (giữ yên)", " (hold still)");
     } else if (tooMuchMove) {
         movementLabel_->setStyleSheet("QLabel { color: #c07070; }");
-        moveText += " (too fast!)";
+        moveText += LM_TR(" (quá nhanh!)", " (too fast!)");
     } else {
         movementLabel_->setStyleSheet("QLabel { color: #80a880; }");
     }
@@ -503,7 +591,7 @@ void AcquisitionPanel::onStitchResult(bool captured, bool tooBlurry, bool notEno
     QString matchText = QString::number(matchCount);
     if (matchFailed) {
         matchesLabel_->setStyleSheet("QLabel { color: #c07070; }");
-        matchText += " (need more)";
+        matchText += LM_TR(" (cần thêm)", " (need more)");
     } else {
         matchesLabel_->setStyleSheet("QLabel { color: #80a880; }");
     }
@@ -515,15 +603,16 @@ void AcquisitionPanel::onStitchResult(bool captured, bool tooBlurry, bool notEno
 
     // Update status
     if (captured) {
-        updateStatusDisplay(QString("Captured tile #%1").arg(tileCount), "#80a880");
+        updateStatusDisplay(LM_TR("Đã chụp tile #%1", "Captured tile #%1").arg(tileCount), "#80a880");
     } else if (tooBlurry) {
-        updateStatusDisplay("Image too blurry - hold steady", "#c07070");
+        updateStatusDisplay(LM_TR("Ảnh quá mờ - giữ yên", "Image too blurry - hold steady"), "#c07070");
     } else if (notEnoughMove) {
-        updateStatusDisplay("Keep moving to capture new area", "#b0a060");
+        updateStatusDisplay(LM_TR("Tiếp tục di chuyển để chụp vùng mới", "Keep moving to capture new area"), "#b0a060");
     } else if (tooMuchMove) {
-        updateStatusDisplay("Moving too fast - slow down!", "#c07070");
+        updateStatusDisplay(LM_TR("Di chuyển quá nhanh - chậm lại!", "Moving too fast - slow down!"), "#c07070");
     } else if (matchFailed) {
-        updateStatusDisplay("Cannot match features - adjust view", "#c07070");
+        updateStatusDisplay(LM_TR("Không thể khớp đặc trưng - điều chỉnh góc nhìn",
+                                   "Cannot match features - adjust view"), "#c07070");
     }
 }
 
@@ -561,6 +650,9 @@ wsi::PipelineConfig AcquisitionPanel::toPipelineConfig() const {
     // Tắt exposure compensation: reference lấy từ frame đầu tiên nên khi
     // camera di chuyển qua vùng sáng/tối khác nhau sẽ tạo ra patchwork
     cfg.enableExposureCompensation = false;
+    // Grid snap
+    cfg.enableGridSnap = gridSnapCheck_->isChecked();
+    cfg.gridOverlap    = gridOverlapSpin_->value() / 100.0;
     return cfg;
 }
 
@@ -573,7 +665,7 @@ void AcquisitionPanel::updatePipelineStatus(const wsi::PipelineStatus& status) {
     movementLabel_->setText(QString::number(status.movement, 'f', 1) + " px");
     movementLabel_->setStyleSheet("QLabel { color: #80a880; }");
 
-    matchesLabel_->setText(QString("conf: %1").arg(status.phaseConfidence, 0, 'f', 2));
+    matchesLabel_->setText(LM_TR("Tin cậy: %1", "Conf: %1").arg(status.phaseConfidence, 0, 'f', 2));
     matchesLabel_->setStyleSheet(status.phaseConfidence > 0.15
         ? "QLabel { color: #80a880; }" : "QLabel { color: #c07070; }");
 
@@ -583,10 +675,10 @@ void AcquisitionPanel::updatePipelineStatus(const wsi::PipelineStatus& status) {
     tilesLabel_->setText(QString::number(status.tileCount));
 
     if (!status.tracking) {
-        updateStatusDisplay("Tracking lost - move slowly", "#c07070");
+        updateStatusDisplay(LM_TR("Mất theo dõi -\ndi chuyển chậm",
+                                   "Tracking lost -\nmove slowly"), "#c07070");
     } else if (status.tileCount > 0) {
-        updateStatusDisplay(QString("Scanning: %1 tiles | %2ms")
-            .arg(status.tileCount)
+        updateStatusDisplay(LM_TR("Đang quét\n%1ms / khung hình", "Scanning\n%1ms / frame")
             .arg(status.lastProcessTimeMs, 0, 'f', 1), "#80a880");
     }
 }

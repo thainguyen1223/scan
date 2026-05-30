@@ -1,13 +1,16 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QAction>
 #include <QDockWidget>
+#include <QPushButton>
 #include <QStatusBar>
 #include <QProgressBar>
 #include <QLabel>
 #include <QTimer>
 #include <QImage>
 #include <QStackedWidget>
+#include <QMenu>
 #include <memory>
 #include <scan_controller.h>
 #include <auto_stage.h>
@@ -83,12 +86,19 @@ private:
     void createStatusBar();
     void loadSettings();
     void saveSettings();
+    void retranslateUi();
 
     // Central widgets
     QStackedWidget* centralStack_;
     ImageViewer* imageViewer_;
     ScanningCanvas* scanningCanvas_;     // Legacy (kept for fallback)
     GlTileRenderer* glRenderer_;         // New OpenGL renderer
+
+    // Menus
+    QMenu* fileMenu_  = nullptr;
+    QMenu* viewMenu_  = nullptr;
+    QMenu* toolsMenu_ = nullptr;
+    QMenu* helpMenu_  = nullptr;
 
     // Dock widgets
     QDockWidget* cameraDock_;
@@ -106,6 +116,31 @@ private:
     QLabel* fpsLabel_;
     QLabel* memoryLabel_;
     QLabel* coordLabel_;
+
+    // Language toggle button (toolbar)
+    QPushButton* langToggleBtn_ = nullptr;
+
+    // Menu actions (needed for retranslation)
+    QAction* newAction_        = nullptr;
+    QAction* openAction_       = nullptr;
+    QAction* saveAction_       = nullptr;
+    QAction* importAction_     = nullptr;
+    QAction* exportAction_     = nullptr;
+    QAction* exitAction_       = nullptr;
+    QAction* restoreAllAction_ = nullptr;
+    QAction* startScanAction_  = nullptr;
+    QAction* calibrationAction_= nullptr;
+    QAction* settingsAction_   = nullptr;
+    QAction* helpContentAction_= nullptr;
+    QAction* aboutAction_      = nullptr;
+    QAction* aboutQtAction_    = nullptr;
+    // Toolbar actions
+    QAction* tbNewAct_   = nullptr;
+    QAction* tbOpenAct_  = nullptr;
+    QAction* tbSaveAct_  = nullptr;
+    QAction* tbImportAct_= nullptr;
+    QAction* tbExportAct_= nullptr;
+    QAction* tbScanAct_  = nullptr;
 
     // Core components
     std::unique_ptr<wsi::CameraAcquisition> camera_;
@@ -131,6 +166,10 @@ private:
 
     // Last known scan position — used to anchor preview frame near scanned tiles
     cv::Point2d lastScanPos_{0, 0};
+
+    // Tracks whether tracking was lost after scanning stopped, so we can
+    // re-enable followCamera when tracking re-establishes (camera reached a new area).
+    bool postScanTrackingWasLost_ = false;
 
     // Cached FOV bounding rect for preview crop (same as pipeline's fovROI_)
     cv::Rect previewFovROI_;

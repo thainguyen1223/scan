@@ -15,6 +15,7 @@
 #include <vector>
 #include <functional>
 #include <chrono>
+#include <unordered_set>
 
 namespace wsi {
 
@@ -23,16 +24,23 @@ class CameraAcquisition;
 // ─── Configuration ──────────────────────────────────────────────
 struct PipelineConfig {
     // Blur detection
-    double blurThreshold = 60.0;        // Laplacian variance (lower = more forgiving)
+    double blurThreshold = 80.0;        // Laplacian variance — raised to reject motion-blurred frames
+                                        // (fast camera movement lowers variance; 80 catches most cases)
 
     // Movement thresholds (in full-res pixels)
-    double minMovement = 40.0;          // Wider spacing = less frequent tile inserts = faster
-    double maxMovement = 2500.0;
+    double minMovement = 60.0;          // Min movement before inserting a tile (60px spacing)
+    double maxMovement = 400.0;         // Max movement per frame before skipping tile insertion.
+                                        // MUST stay below the phase correlator's unambiguous range:
+                                        // processingWidth/2 / scale = 768/2 / (768/998) ≈ 499px.
+                                        // Above ~499px phase correlation wraps around and returns a
+                                        // plausible-looking but WRONG offset → tile inserted at wrong
+                                        // position. 400px leaves a safe 20% margin.
 
-    // Phase correlator — center-crop approach, full-res pixels
-    int phaseProcessingWidth = 512;
-    int phaseProcessingHeight = 512;
-    double phaseConfidenceThreshold = 0.12;  // Lower threshold for circular FOV
+    // Phase correlator — full-frame downsample to processing window
+    int phaseProcessingWidth = 768;          // Raised from 512: larger DFT → better sub-pixel accuracy
+    int phaseProcessingHeight = 768;         // (1.5x more pixels → ~22% less position estimation error)
+    double phaseConfidenceThreshold = 0.15;  // Raised: with CLAHE preprocessing, good correlations
+                                             // reliably reach 0.20+; 0.15 cuts more false peaks
 
     // Keyframe / relocalization
     bool enableRelocalization = true;
@@ -75,6 +83,20 @@ struct PipelineConfig {
     double brightness = 0.0;            // -100 to +100 (0 = no change)
     double contrast   = 0.0;            // -100 to +100 (0 = no change)
     double saturation = 0.0;            // -100 to +100 (0 = no change)
+
+    // ── Grid-snap scan mode ─────────────────────────────────────
+    // When enabled, each captured frame is snapped to the nearest
+    // grid cell instead of using the raw phase-correlation position.
+    // This eliminates cumulative drift entirely and gives each tile
+    // an exact, deterministic world coordinate regardless of scan
+    // direction (left→right or right→left snake/boustrophedon).
+    //
+    // Cell size = frameW × (1 − gridOverlap),  frameH × (1 − gridOverlap)
+    // Grid col  = round(globalX / cellW)
+    // Grid row  = round(globalY / cellH)
+    // Insert at (col × cellW, row × cellH)
+    bool   enableGridSnap = false;
+    double gridOverlap    = 0.20;  // Overlap fraction between adjacent cells (0–0.5)
 };
 
 // ─── Status snapshot (emitted to GUI) ───────────────────────────
@@ -158,6 +180,12 @@ public:
     // ── Session management ──────────────────────────────────────
     void resetSession();
 
+    // Reset only the tracking state (globalPosition, phase reference, keyframes).
+    // The pyramid tiles are PRESERVED so a subsequent scan can add to the same canvas.
+    // Use this when the user moves to a new slide area and wants to start fresh tracking
+    // without losing the stitched result from the previous scan area.
+    void resetTracking();
+
 signals:
     // Emitted when tiles have been inserted into the pyramid.
     // coords are tile coordinates that changed (for texture cache invalidation).
@@ -203,8 +231,17 @@ private:
     double computeBlurScore(const cv::Mat& gray);
     bool tryPhaseCorrelation(const cv::Mat& current, cv::Point2d& offset, double& confidence);
     bool tryORBFallback(const cv::Mat& current, cv::Point2d& offset, int& matchCount);
-    bool tryHybridRegistration(const cv::Mat& frame, cv::Point2d& offset, double& confidence);
-    void insertTile(const cv::Mat& frame, const cv::Point2d& position);
+    // strictMode=true: ORB always verifies phase correlation (for low-texture regions)
+    bool tryHybridRegistration(const cv::Mat& frame, cv::Point2d& offset, double& confidence,
+                                bool strictMode = false);
+    void insertTile(const cv::Mat& frame, const cv::Point2d& position, double blurScore = 0.0);
+
+    // Canvas-anchor: phase-correlate the current frame against the already-rendered
+    // canvas at the estimated position.  Corrects accumulated dead-reckoning drift
+    // when the camera returns to a previously-scanned area.
+    // Returns true and fills `correction` (world-px) if a reliable match was found.
+    bool tryCanvasAnchor(const cv::Mat& gray, cv::Point2d& correction);
+    cv::Mat canvasAnchorHann_;   // Cached 512×512 Hanning window
 
     // Keyframes
     struct Keyframe {
@@ -283,6 +320,17 @@ private:
     std::vector<cv::Point2d> tilePositions_;
     std::vector<PoseConstraint> poseConstraints_;
     int lastGlobalAlignTile_ = 0;
+
+    // Grid-snap occupied cell tracking (set of encoded col/row pairs).
+    // Replaces getContentFraction() which is unreliable: insertIntoLevel0()
+    // only writes pyramid tiles FULLY covered by the frame (~40–60% of the
+    // bounding box), so the fraction often falls below the 0.5 threshold even
+    // when a cell has already been inserted, causing duplicate writes.
+    std::unordered_set<uint64_t> snapOccupied_;
+    static uint64_t encodeSnapCell(long col, long row) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(col)) << 32)
+             | static_cast<uint64_t>(static_cast<uint32_t>(row));
+    }
 
     // Status (written by stitcher, read by GUI via lastStatus())
     mutable std::mutex statusMutex_;

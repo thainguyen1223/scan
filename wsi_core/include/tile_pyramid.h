@@ -31,12 +31,24 @@ public:
 
     // Insert a full-resolution image at pixel offset (worldX, worldY).
     // Splits into 256x256 tiles, applies feather blending, generates pyramid levels.
+    // blurScore: Laplacian variance of this frame — tiles are only overwritten when the
+    //            new frame is sharper (higher blurScore) than the previously stored frame.
+    //            Pass 0.0 to disable the sharpness gate (always write).
     // Returns list of all modified tile coords (for GPU texture upload).
-    std::vector<TileCoord> insertImage(const cv::Mat& image, int worldX, int worldY);
+    std::vector<TileCoord> insertImage(const cv::Mat& image, int worldX, int worldY,
+                                       double blurScore = 0.0);
 
     // Get a single tile (const reference, NO clone).
     // Returns empty Mat if tile doesn't exist.
+    // WARNING: reference is only valid while the caller holds the pyramid mutex.
     const cv::Mat& getTile(int level, int col, int row) const;
+
+    // Thread-safe copy: returns a cloned cv::Mat while holding the shared lock.
+    // Use this in the render thread to avoid a dangling-reference race when the
+    // stitcher thread causes the internal unordered_map to rehash (moving/freeing
+    // TileData objects) between getTile() releasing the lock and the caller
+    // finishing its read.
+    cv::Mat getTileCopy(int level, int col, int row) const;
     bool hasTile(int level, int col, int row) const;
 
     // Query which tiles are visible in a viewport at given zoom.
@@ -71,10 +83,20 @@ public:
     // Select best pyramid level for a given zoom factor
     static int selectLevel(double zoom);
 
+    // Canvas region extraction — used for canvas-anchor position correction
+    // Returns a BGR image of the canvas at (worldX, worldY) with given size.
+    // Pixels outside the scanned area are black (zero).
+    cv::Mat getCanvasRegion(int worldX, int worldY, int width, int height) const;
+
+    // Returns fraction [0,1] of 256px tiles that exist in the given world region.
+    // Used to decide whether canvas-anchor correlation is worth attempting.
+    float getContentFraction(int worldX, int worldY, int width, int height) const;
+
 private:
     struct TileData {
-        cv::Mat pixels;      // TILE_SIZE x TILE_SIZE, CV_8UC3
-        bool dirty = false;  // Needs GPU re-upload
+        cv::Mat pixels;         // TILE_SIZE x TILE_SIZE, CV_8UC3
+        bool dirty = false;     // Needs GPU re-upload
+        double blurScore = 0.0; // Sharpness (Laplacian variance) of best frame written here
     };
 
     // Encode col/row into single uint64 key
@@ -89,7 +111,8 @@ private:
     }
 
     // Internal: insert a region into level-0 tiles with feather blending
-    std::vector<TileCoord> insertIntoLevel0(const cv::Mat& image, int worldX, int worldY);
+    std::vector<TileCoord> insertIntoLevel0(const cv::Mat& image, int worldX, int worldY,
+                                            double blurScore);
 
 public:
     // Compute frame-level gain correction by sampling ALL overlapping tiles.
@@ -111,7 +134,11 @@ private:
     // Feather mask cache
     cv::Mat featherMask_;
     cv::Size lastMaskSize_;
-    int featherBorder_ = 80;    // Feather width: wider for smoother seam blending
+    int featherBorder_ = 4;     // Near-zero feather: only 4px blend at frame edges (black→content).
+                                // The 988px center of every frame is always hard-copied, never blended.
+                                // Raising this (e.g. to 60) was the primary cause of cumulative blur:
+                                // the 60px leading edge of each new frame blended over the sharp
+                                // hard-copy content of the previous frame in the overlap zone.
     cv::Mat getFeatherMask(cv::Size size);
 
     // Circular FOV mask (set once after first FOV detection)
