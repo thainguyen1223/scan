@@ -747,6 +747,43 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
         return result;
     }
 
+    cv::Point2d insertPos = globalPosition_;
+
+    // ── Cell-based occupancy check (primary guard: prevents re-capture) ──────
+    // Check FIRST before any other gates. If cell is occupied, skip immediately.
+    {
+        if (stitchingEnabled_.load(std::memory_order_acquire) && frame.cols > 0 && frame.rows > 0) {
+            if (cfg.enableGridSnap) {
+                // Grid-snap mode: snap to regular grid
+                double cellW = frame.cols * (1.0 - cfg.gridOverlap);
+                double cellH = frame.rows * (1.0 - cfg.gridOverlap);
+                if (cellW > 1.0 && cellH > 1.0) {
+                    long col = std::lround(insertPos.x / cellW);
+                    long row = std::lround(insertPos.y / cellH);
+                    insertPos.x = col * cellW;
+                    insertPos.y = row * cellH;
+
+                    // Skip cell if already occupied
+                    uint64_t cellKey = encodeSnapCell(col, row);
+                    if (snapOccupied_.count(cellKey)) {
+                        globalPosition_ = insertPos;
+                        goto update_reference;
+                    }
+                }
+            } else if (cfg.minMovement > 0.5) {
+                // Fallback: use minMovement-based cell tracking when grid-snap is OFF
+                double fcell = std::max(cfg.minMovement, 1.0);
+                long fc = std::lround(insertPos.x / fcell);
+                long fr = std::lround(insertPos.y / fcell);
+                uint64_t cellKey = encodeSnapCell(fc, fr);
+                if (snapOccupied_.count(cellKey)) {
+                    // Cell already occupied — skip insertion
+                    goto update_reference;
+                }
+            }
+        }
+    }
+
     // 10. Confidence gate: require decent phase confidence before inserting a tile.
     //     Low confidence (0.12–0.18) means position estimate is uncertain; the tile
     //     would land at the wrong spot and create ghost/seam artifacts.
@@ -781,122 +818,34 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
             }
         }
 
-        // ── Grid-snap: snap position FIRST before checking return-scan ──────
-        // Snap must happen before return-scan guard so we compare snapped positions
-        // against snapped tilePositions_ (which are stored as snapped in insertTile).
-        cv::Point2d insertPos = globalPosition_;
-        if (allowInsert && cfg.enableGridSnap && frame.cols > 0 && frame.rows > 0) {
-            double cellW = frame.cols * (1.0 - cfg.gridOverlap);
-            double cellH = frame.rows * (1.0 - cfg.gridOverlap);
-            if (cellW > 1.0 && cellH > 1.0) {
-                long col = std::lround(insertPos.x / cellW);
-                long row = std::lround(insertPos.y / cellH);
-                insertPos.x = col * cellW;
-                insertPos.y = row * cellH;
-
-                // Skip cell if already occupied — this is the primary guard for
-                // backward scans when grid-snap is enabled.
-                uint64_t cellKey = encodeSnapCell(col, row);
-                if (snapOccupied_.count(cellKey)) {
-                    // Anchor globalPosition_ to the snapped coordinate so drift
-                    // doesn't accumulate while the camera lingers over this cell.
-                    globalPosition_ = insertPos;
-                    goto update_reference;
-                }
-            }
-        }
-
-        // ── Backward-scan guard: block re-capture when moving BACKWARD ─────────
-        // Only block when:
-        //   (1) Camera is moving BACKWARD (current offset opposite to forward direction)
-        //   (2) Current position matches a previously captured tile
-        // This allows forward scanning to work normally, but prevents duplicate
-        // tiles when the user reverses direction over already-scanned area.
-        //
-        // Direction detection: use CURRENT OFFSET (not EMA) for immediate feedback.
-        // The EMA-based smoothVelocity_ is too sluggish to detect direction reversal.
-        // We check: is current movement opposite to the forward direction established
-        // by tile history?
-        if (allowInsert && !tilePositions_.empty() && cfg.minMovement > 0.5) {
-            // Infer forward direction from tile history (first 3 tiles establish the trend)
-            bool isMovingBackward = false;
-            if (tilePositions_.size() >= 2) {
-                // Forward direction = direction from first to most recent tile
-                cv::Point2d firstTile = tilePositions_.front();
-                cv::Point2d lastTile = tilePositions_.back();
-                cv::Point2d scanDirection = lastTile - firstTile;
-
-                // Current offset (recent frame movement)
-                // For backward detection, use the offset sign:
-                // if offset dot scanDirection < 0 → moving opposite → backward
-                double dotProduct = offset.x * scanDirection.x + offset.y * scanDirection.y;
-
-                // Also check dominant axis: if moving in opposite direction relative
-                // to the dominant scan axis, it's backward.
-                double absScanX = std::abs(scanDirection.x);
-                double absScanY = std::abs(scanDirection.y);
-
-                if (absScanX > absScanY && absScanX > 10.0) {
-                    // Horizontal scan established → check X offset sign
-                    isMovingBackward = (offset.x * scanDirection.x < -5.0);
-                } else if (absScanY > absScanX && absScanY > 10.0) {
-                    // Vertical scan established → check Y offset sign
-                    isMovingBackward = (offset.y * scanDirection.y < -5.0);
-                } else if (dotProduct < -10.0) {
-                    // Diagonal or unclear → use dot product
-                    isMovingBackward = true;
-                }
-            }
-
-            // Only apply guard if moving backward
-            if (isMovingBackward) {
-                // Check position against recent tiles with tight radius
-                double blockR2 = cfg.minMovement * cfg.minMovement * 0.64; // (0.8×minMovement)²
-                cv::Point2d checkPos = cfg.enableGridSnap ? insertPos : globalPosition_;
-                int nCheck = std::min(2000, static_cast<int>(tilePositions_.size()));
-                int startIdx = std::max(0, static_cast<int>(tilePositions_.size()) - nCheck);
-                for (int i = startIdx; i < static_cast<int>(tilePositions_.size()); ++i) {
-                    double dx = checkPos.x - tilePositions_[i].x;
-                    double dy = checkPos.y - tilePositions_[i].y;
-                    if (dx * dx + dy * dy < blockR2) {
-                        allowInsert = false;
-                        break;
-                    }
-                }
-            }
-        }
-
         if (allowInsert) {
-            // ─────────────────────────────────────────────────────────────────
-
             // Mild contrast boost — keep it very subtle to avoid inter-tile
-            //     brightness mismatch that shows as visible seam patches.
-            {
-                cv::Mat enhanced;
-                frame.convertTo(enhanced, -1, 1.04, -5);
-                enhanced = sharpenForScan(enhanced);
-                insertTile(enhanced, insertPos, result.blurScore);
-                result.captured = true;
-                // Grid-snap: anchor globalPosition_ to the snapped coordinate
-                // so the next phase-correlation starts from the exact grid cell,
-                // not from the drifted phase-correlation estimate.
-                if (cfg.enableGridSnap) {
-                    globalPosition_ = insertPos;
-                    double cellW = frame.cols * (1.0 - cfg.gridOverlap);
-                    double cellH = frame.rows * (1.0 - cfg.gridOverlap);
-                    if (cellW > 1.0 && cellH > 1.0) {
-                        long col = std::lround(insertPos.x / cellW);
-                        long row = std::lround(insertPos.y / cellH);
-                        snapOccupied_.insert(encodeSnapCell(col, row));
-                    }
+            // brightness mismatch that shows as visible seam patches.
+            cv::Mat enhanced;
+            frame.convertTo(enhanced, -1, 1.04, -5);
+            enhanced = sharpenForScan(enhanced);
+            insertTile(enhanced, insertPos, result.blurScore);
+            result.captured = true;
+            // Grid-snap: anchor globalPosition_ to the snapped coordinate
+            // so the next phase-correlation starts from the exact grid cell,
+            // not from the drifted phase-correlation estimate.
+            if (cfg.enableGridSnap) {
+                globalPosition_ = insertPos;
+                double cellW = frame.cols * (1.0 - cfg.gridOverlap);
+                double cellH = frame.rows * (1.0 - cfg.gridOverlap);
+                if (cellW > 1.0 && cellH > 1.0) {
+                    long col = std::lround(insertPos.x / cellW);
+                    long row = std::lround(insertPos.y / cellH);
+                    snapOccupied_.insert(encodeSnapCell(col, row));
                 }
-                // Fine-grained occupancy registration (always — mirrors the check above).
-                if (cfg.minMovement > 0.5) {
-                    double fcell = std::max(cfg.minMovement, 1.0);
-                    long fc = std::lround(insertPos.x / fcell);
-                    long fr = std::lround(insertPos.y / fcell);
-                    snapOccupied_.insert(encodeSnapCell(fc, fr));
-                }
+            }
+            // Fallback: Fine-grained occupancy registration (always — prevents
+            // re-capture when grid-snap is disabled).  Uses minMovement as cell size.
+            if (cfg.minMovement > 0.5) {
+                double fcell = std::max(cfg.minMovement, 1.0);
+                long fc = std::lround(insertPos.x / fcell);
+                long fr = std::lround(insertPos.y / fcell);
+                snapOccupied_.insert(encodeSnapCell(fc, fr));
             }
         }
     }
