@@ -97,6 +97,14 @@ struct PipelineConfig {
     // Insert at (col × cellW, row × cellH)
     bool   enableGridSnap = false;
     double gridOverlap    = 0.20;  // Overlap fraction between adjacent cells (0–0.5)
+
+    // Axis remapping — use when camera is physically mounted rotated 90°.
+    // swapXY: exchange X and Y of the phase-correlation offset before applying
+    //         to globalPosition_.  Fixes "moves up instead of horizontal" when
+    //         the camera image is rotated 90° relative to the stage axes.
+    bool swapXY    = false;
+    bool flipX     = false;  // Negate offset.x (mirror scan direction on X)
+    bool flipY     = false;  // Negate offset.y (mirror scan direction on Y)
 };
 
 // ─── Status snapshot (emitted to GUI) ───────────────────────────
@@ -303,6 +311,12 @@ private:
     // after a successful relocalization to avoid misaligned tiles from low-overlap matches
     int postRelocGuardFrames_ = 0;
     static constexpr int kPostRelocGuardFrames = 3;
+
+    // Velocity EMA — tracks the running average of per-frame movement (pixels).
+    // Used to detect DFT wrap-around artifacts: when a large fast movement aliases
+    // in the DFT, the reported offset is in the WRONG DIRECTION.  Comparing the
+    // current offset's sign against the recent velocity reveals the inversion.
+    cv::Point2d smoothVelocity_{0, 0};
 
     // Exposure compensation (per-channel)
     double referenceBrightness_ = -1.0;
