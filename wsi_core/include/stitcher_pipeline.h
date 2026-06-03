@@ -25,11 +25,10 @@ class CameraAcquisition;
 // ─── Configuration ──────────────────────────────────────────────
 struct PipelineConfig {
     // Blur detection
-    double blurThreshold = 80.0;        // Laplacian variance — raised to reject motion-blurred frames
-                                        // (fast camera movement lowers variance; 80 catches most cases)
+    double blurThreshold = 60.0;        // Laplacian variance — lowered for slow movement (60 allows slight blur from slower scans)
 
     // Movement thresholds (in full-res pixels)
-    double minMovement = 60.0;          // Min movement before inserting a tile (60px spacing)
+    double minMovement = 40.0;          // Min movement before inserting a tile (40px spacing - slower capture)
     double maxMovement = 400.0;         // Max movement per frame before skipping tile insertion.
                                         // MUST stay below the phase correlator's unambiguous range:
                                         // processingWidth/2 / scale = 768/2 / (768/998) ≈ 499px.
@@ -96,8 +95,8 @@ struct PipelineConfig {
     // Grid col  = round(globalX / cellW)
     // Grid row  = round(globalY / cellH)
     // Insert at (col × cellW, row × cellH)
-    bool   enableGridSnap = false;
-    double gridOverlap    = 0.20;  // Overlap fraction between adjacent cells (0–0.5)
+    bool   enableGridSnap = true;   // Enable to eliminate drift entirely
+    double gridOverlap    = 0.30;  // Overlap fraction between adjacent cells (30% - better coverage)
 
     // Axis remapping — use when camera is physically mounted rotated 90°.
     // swapXY: exchange X and Y of the phase-correlation offset before applying

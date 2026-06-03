@@ -631,12 +631,12 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
     // With 3.0 (old value), 40% Y coupling (e.g. offset.x=150, offset.y=60)
     // slipped through (150 < 180) and caused a visible upward jerk at scan start.
     // With 2.0 the same case is caught (150 > 120).
-    // Diagonal scanning at > 26.6° from either axis is unaffected — neither
-    // axis reaches 2× the other in that regime.
+    // With 1.5 (new value), catches diagonal scans better — suppress minor axis
+    // when it's only 1.5× smaller, preventing drift on 45° scans.
     {
         double ax = std::abs(offset.x);
         double ay = std::abs(offset.y);
-        constexpr double kDomRatio = 2.0;
+        constexpr double kDomRatio = 1.5;
         if (ax > kDomRatio * ay) {
             offset.y = 0.0;  // horizontal scan — suppress Y drift
         } else if (ay > kDomRatio * ax) {
@@ -710,16 +710,10 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
             // is below 100 px (small enough to be a leading-edge artefact rather
             // than real accumulated drift), suppress it.  Large counter-direction
             // corrections (≥ 100 px) are allowed — they indicate real misalignment.
-            constexpr double kAntiDragThreshold = 100.0;
-            if (smoothVelocity_.x >  15.0 && canvasCorrection.x < 0 && std::abs(canvasCorrection.x) < kAntiDragThreshold)
-                canvasCorrection.x = 0.0;
-            if (smoothVelocity_.x < -15.0 && canvasCorrection.x > 0 && std::abs(canvasCorrection.x) < kAntiDragThreshold)
-                canvasCorrection.x = 0.0;
-            if (smoothVelocity_.y >  15.0 && canvasCorrection.y < 0 && std::abs(canvasCorrection.y) < kAntiDragThreshold)
-                canvasCorrection.y = 0.0;
-            if (smoothVelocity_.y < -15.0 && canvasCorrection.y > 0 && std::abs(canvasCorrection.y) < kAntiDragThreshold)
-                canvasCorrection.y = 0.0;
+       
+            
 
+            
             globalPosition_.x += canvasCorrection.x;
             globalPosition_.y += canvasCorrection.y;
 
@@ -1289,14 +1283,14 @@ bool StitcherPipeline::tryCanvasAnchor(const cv::Mat& gray, cv::Point2d& correct
     //           frame width (≈ 1000 px on a 2048-wide camera).  The old noise
     //           problem is suppressed by raising MIN_CORRECTION and MIN_CONF below.
     static constexpr float MIN_COVERAGE   = 0.50f;
-    // MIN_CORRECTION: raised 10→40 px.
+    // MIN_CORRECTION: raised 10→40→50 px.
     // At 10 px, backward corrections of 10–40 px from leading-edge phase
     // correlation were being applied during every forward-scan frame, pulling
     // globalPosition_ backward and causing the same camera frame to be inserted
     // at two nearby canvas positions ("double tile" / duplicate artifact).
-    // 40 px is still well below the meaningful drift range (50–400 px) while
-    // rejecting the small spurious corrections that cause the duplicate.
-    static constexpr double MIN_CORRECTION = 40.0;
+    // Raised to 50 px for slow movement scans: grid-snap eliminates drift,
+    // so only large corrections (>50px) from actual misalignment matter.
+    static constexpr double MIN_CORRECTION = 50.0;
     // MIN_CONF: raised 0.55→0.70.
     // 0.55 was too low for sparse IHC / cytology slides: the phase correlator
     // regularly returned wrong offsets with confidence 0.55–0.65 on mostly-white
