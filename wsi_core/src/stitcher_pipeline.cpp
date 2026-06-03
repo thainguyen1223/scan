@@ -1211,6 +1211,35 @@ bool StitcherPipeline::tryHybridRegistration(const cv::Mat& frame,
 }
 
 // ════════════════════════════════════════════════════════════════
+// Feather Mask for Smooth Blending
+// ════════════════════════════════════════════════════════════════
+
+static cv::Mat CreateFeatherMask(int w, int h, int overlapPx) {
+    cv::Mat mask(h, w, CV_32F, cv::Scalar(1.0f));
+
+    // Fade-in left edge
+    for (int x = 0; x < overlapPx; x++) {
+        float alpha = static_cast<float>(x) / overlapPx;
+        mask.col(x) *= alpha;
+    }
+
+    // Fade-out right edge
+    for (int x = 0; x < overlapPx; x++) {
+        float alpha = static_cast<float>(x) / overlapPx;
+        mask.col(w - 1 - x) *= alpha;
+    }
+
+    // TODO: Also fade Y edges if vertical overlap exists
+    // for (int y = 0; y < overlapPx; y++) {
+    //     float alpha = static_cast<float>(y) / overlapPx;
+    //     mask.row(y) *= alpha;
+    //     mask.row(h - 1 - y) *= alpha;
+    // }
+
+    return mask;
+}
+
+// ════════════════════════════════════════════════════════════════
 // Tile Insertion
 // ════════════════════════════════════════════════════════════════
 
@@ -1224,6 +1253,21 @@ void StitcherPipeline::insertTile(const cv::Mat& frame, const cv::Point2d& posit
     // NOTE: Frame-level exposure compensation is already done in preprocessFrame()
     // via compensateExposure() which uses per-channel EMA gains. No additional
     // gain correction needed here — doing it per-tile caused bright/dark squares.
+
+    // TODO: Apply feather mask for smooth blending at tile seams
+    // Calculate overlap pixels from config:
+    //   overlapPx = frame.cols * cfg.gridOverlap
+    // Apply mask to reduce edge brightness artifacts:
+    //   cv::Mat mask = CreateFeatherMask(frame.cols, frame.rows, overlapPx);
+    //   cv::Mat masked = frame.clone();
+    //   for (int c = 0; c < 3; c++) {
+    //       cv::Mat channel;
+    //       cv::extractChannel(masked, channel, c);
+    //       channel = channel.mul(mask);
+    //       cv::insertChannel(channel, masked, c);
+    //   }
+    //   pyramid_->insertImage(masked, px, py, blurScore);
+
     std::vector<TileCoord> modified = pyramid_->insertImage(frame, px, py, blurScore);
 
     tileCount_++;
