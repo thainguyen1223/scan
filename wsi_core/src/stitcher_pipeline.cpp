@@ -1635,7 +1635,7 @@ cv::Mat StitcherPipeline::compensateExposure(const cv::Mat& frame) {
     // pulled by rapid content changes (tissue ↔ background transitions).
     double diff = std::abs(meanBright - referenceBrightness_);
     if (diff < cfg.exposureChangeThreshold) {
-        constexpr double kDriftAlpha = 0.02;  // ≈ 50-frame time constant
+        constexpr double kDriftAlpha = 0.03;  // Increased: ≈ 33-frame time constant (faster reference tracking)
         referenceMeanBGR_[0] = referenceMeanBGR_[0]*(1-kDriftAlpha) + frameMean[0]*kDriftAlpha;
         referenceMeanBGR_[1] = referenceMeanBGR_[1]*(1-kDriftAlpha) + frameMean[1]*kDriftAlpha;
         referenceMeanBGR_[2] = referenceMeanBGR_[2]*(1-kDriftAlpha) + frameMean[2]*kDriftAlpha;

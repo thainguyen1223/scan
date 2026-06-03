@@ -59,7 +59,7 @@ struct PipelineConfig {
 
     // Exposure compensation
     bool enableExposureCompensation = true;
-    double exposureChangeThreshold = 30.0;
+    double exposureChangeThreshold = 15.0;  // Lowered: faster reference tracking for color consistency
     double exposureAlpha = 0.3;
 
     // FOV cropping — bounding rectangle of circular eyepiece FOV.
