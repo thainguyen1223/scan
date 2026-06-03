@@ -747,11 +747,11 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
         return result;
     }
 
-    cv::Point2d insertPos = globalPosition_;
-
-    // ── Cell-based occupancy check (primary guard: prevents re-capture) ──────
-    // Check FIRST before any other gates. If cell is occupied, skip immediately.
     {
+        cv::Point2d insertPos = globalPosition_;
+
+        // ── Cell-based occupancy check (primary guard: prevents re-capture) ──────
+        // Check FIRST before any other gates. If cell is occupied, skip immediately.
         if (stitchingEnabled_.load(std::memory_order_acquire) && frame.cols > 0 && frame.rows > 0) {
             if (cfg.enableGridSnap) {
                 // Grid-snap mode: snap to regular grid
@@ -782,70 +782,70 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
                 }
             }
         }
-    }
 
-    // 10. Confidence gate: require decent phase confidence before inserting a tile.
-    //     Low confidence (0.12–0.18) means position estimate is uncertain; the tile
-    //     would land at the wrong spot and create ghost/seam artifacts.
-    //     Exception: if ORB fallback was used (featurelessArea) we have no confidence
-    //     score → allow insert (ORB already verified via RANSAC inliers).
-    // Adaptive confidence gate: stricter in low-texture regions.
-    // blurScore < 200 = sparse staining (mostly white) → phase correlation unreliable
-    //   → require 0.35 confidence (ORB-verified or high-confidence phase)
-    // blurScore >= 200 = good texture → 0.25 is sufficient
-    bool lowTexture = (result.blurScore > 0.0 && result.blurScore < 200.0);
-    double confGate = lowTexture ? 0.35 : 0.25;  // raised: coarse-to-fine reliably reaches 0.30+
-                                                   // on good frames; tighter gate cuts false peaks
+        // 10. Confidence gate: require decent phase confidence before inserting a tile.
+        //     Low confidence (0.12–0.18) means position estimate is uncertain; the tile
+        //     would land at the wrong spot and create ghost/seam artifacts.
+        //     Exception: if ORB fallback was used (featurelessArea) we have no confidence
+        //     score → allow insert (ORB already verified via RANSAC inliers).
+        // Adaptive confidence gate: stricter in low-texture regions.
+        // blurScore < 200 = sparse staining (mostly white) → phase correlation unreliable
+        //   → require 0.35 confidence (ORB-verified or high-confidence phase)
+        // blurScore >= 200 = good texture → 0.25 is sufficient
+        bool lowTexture = (result.blurScore > 0.0 && result.blurScore < 200.0);
+        double confGate = lowTexture ? 0.35 : 0.25;  // raised: coarse-to-fine reliably reaches 0.30+
+                                                       // on good frames; tighter gate cuts false peaks
 
-    bool goodConfidence = result.featurelessArea
-                       || (result.phaseConfidence >= confGate);
+        bool goodConfidence = result.featurelessArea
+                           || (result.phaseConfidence >= confGate);
 
-    if (!isBlurry && goodConfidence && stitchingEnabled_.load(std::memory_order_acquire)) {
-        // Proximity guard: after the scan has some tiles, a position that is completely
-        // isolated from all existing tiles with only moderate confidence is a strong
-        // signal of a wrong phase/ORB estimate.  Require either:
-        //   (a) at least one tile within a 3-frame neighbourhood (normal scan progression), OR
-        //   (b) high confidence (≥ 0.50) even if isolated (rare but legitimate large jump).
-        bool allowInsert = true;
-        if (tileCount_ >= 10) {
-            const int OFF = 50000;
-            int sx = static_cast<int>(std::round(globalPosition_.x)) + OFF - frame.cols;
-            int sy = static_cast<int>(std::round(globalPosition_.y)) + OFF - frame.rows;
-            float nearby = pyramid_->getContentFraction(sx, sy, frame.cols * 3, frame.rows * 3);
-            // Block if isolated position with low confidence (spurious phase peak)
-            if (nearby < 0.02f && result.phaseConfidence < 0.50) {
-                allowInsert = false;
-            }
-        }
-
-        if (allowInsert) {
-            // Mild contrast boost — keep it very subtle to avoid inter-tile
-            // brightness mismatch that shows as visible seam patches.
-            cv::Mat enhanced;
-            frame.convertTo(enhanced, -1, 1.04, -5);
-            enhanced = sharpenForScan(enhanced);
-            insertTile(enhanced, insertPos, result.blurScore);
-            result.captured = true;
-            // Grid-snap: anchor globalPosition_ to the snapped coordinate
-            // so the next phase-correlation starts from the exact grid cell,
-            // not from the drifted phase-correlation estimate.
-            if (cfg.enableGridSnap) {
-                globalPosition_ = insertPos;
-                double cellW = frame.cols * (1.0 - cfg.gridOverlap);
-                double cellH = frame.rows * (1.0 - cfg.gridOverlap);
-                if (cellW > 1.0 && cellH > 1.0) {
-                    long col = std::lround(insertPos.x / cellW);
-                    long row = std::lround(insertPos.y / cellH);
-                    snapOccupied_.insert(encodeSnapCell(col, row));
+        if (!isBlurry && goodConfidence && stitchingEnabled_.load(std::memory_order_acquire)) {
+            // Proximity guard: after the scan has some tiles, a position that is completely
+            // isolated from all existing tiles with only moderate confidence is a strong
+            // signal of a wrong phase/ORB estimate.  Require either:
+            //   (a) at least one tile within a 3-frame neighbourhood (normal scan progression), OR
+            //   (b) high confidence (≥ 0.50) even if isolated (rare but legitimate large jump).
+            bool allowInsert = true;
+            if (tileCount_ >= 10) {
+                const int OFF = 50000;
+                int sx = static_cast<int>(std::round(globalPosition_.x)) + OFF - frame.cols;
+                int sy = static_cast<int>(std::round(globalPosition_.y)) + OFF - frame.rows;
+                float nearby = pyramid_->getContentFraction(sx, sy, frame.cols * 3, frame.rows * 3);
+                // Block if isolated position with low confidence (spurious phase peak)
+                if (nearby < 0.02f && result.phaseConfidence < 0.50) {
+                    allowInsert = false;
                 }
             }
-            // Fallback: Fine-grained occupancy registration (always — prevents
-            // re-capture when grid-snap is disabled).  Uses minMovement as cell size.
-            if (cfg.minMovement > 0.5) {
-                double fcell = std::max(cfg.minMovement, 1.0);
-                long fc = std::lround(insertPos.x / fcell);
-                long fr = std::lround(insertPos.y / fcell);
-                snapOccupied_.insert(encodeSnapCell(fc, fr));
+
+            if (allowInsert) {
+                // Mild contrast boost — keep it very subtle to avoid inter-tile
+                // brightness mismatch that shows as visible seam patches.
+                cv::Mat enhanced;
+                frame.convertTo(enhanced, -1, 1.04, -5);
+                enhanced = sharpenForScan(enhanced);
+                insertTile(enhanced, insertPos, result.blurScore);
+                result.captured = true;
+                // Grid-snap: anchor globalPosition_ to the snapped coordinate
+                // so the next phase-correlation starts from the exact grid cell,
+                // not from the drifted phase-correlation estimate.
+                if (cfg.enableGridSnap) {
+                    globalPosition_ = insertPos;
+                    double cellW = frame.cols * (1.0 - cfg.gridOverlap);
+                    double cellH = frame.rows * (1.0 - cfg.gridOverlap);
+                    if (cellW > 1.0 && cellH > 1.0) {
+                        long col = std::lround(insertPos.x / cellW);
+                        long row = std::lround(insertPos.y / cellH);
+                        snapOccupied_.insert(encodeSnapCell(col, row));
+                    }
+                }
+                // Fallback: Fine-grained occupancy registration (always — prevents
+                // re-capture when grid-snap is disabled).  Uses minMovement as cell size.
+                if (cfg.minMovement > 0.5) {
+                    double fcell = std::max(cfg.minMovement, 1.0);
+                    long fc = std::lround(insertPos.x / fcell);
+                    long fr = std::lround(insertPos.y / fcell);
+                    snapOccupied_.insert(encodeSnapCell(fc, fr));
+                }
             }
         }
     }
