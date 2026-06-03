@@ -5,6 +5,7 @@
 #include "phase_correlator.h"
 #include "tile_blender.h"
 #include "preprocess.h"
+#include "auto_stage.h"
 
 #include <QObject>
 #include <opencv2/core.hpp>
@@ -194,6 +195,9 @@ public:
     // without losing the stitched result from the previous scan area.
     void resetTracking();
 
+    // ── Stage controller integration (optional) ──────────────────
+    void setStage(StageInterface* stage) { stage_ = stage; }
+
 signals:
     // Emitted when tiles have been inserted into the pyramid.
     // coords are tile coordinates that changed (for texture cache invalidation).
@@ -273,6 +277,7 @@ private:
     // ── Data ────────────────────────────────────────────────────
     TilePyramid* pyramid_;                          // Owned externally
     CameraAcquisition* camera_ = nullptr;           // Owned externally
+    StageInterface* stage_ = nullptr;               // Owned externally (optional)
 
     FrameRingBuffer<4> ringBuffer_;
     PhaseCorrelator correlator_;
