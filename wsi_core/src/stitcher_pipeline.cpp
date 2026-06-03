@@ -98,7 +98,10 @@ void StitcherPipeline::resetTracking() {
     tilePositions_.clear();
     poseConstraints_.clear();
     lastGlobalAlignTile_ = 0;
-    snapOccupied_.clear();
+    // NOTE: snapOccupied_ is INTENTIONALLY NOT cleared!
+    // This preserves occupancy history so backward scans don't re-capture
+    // tiles from the previous scan region. Users can manually clear it if needed.
+    // snapOccupied_.clear();
     smoothVelocity_ = {0, 0};
     // Note: tileCount_ is intentionally NOT reset — pyramid tiles remain valid.
 }
@@ -767,35 +770,19 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
             // }
         }
 
-        // ── Phase-correlation occupancy check (fallback when no stage) ──────────
-        // Check FIRST before confidence gates. If cell is occupied, skip immediately.
-        if (stitchingEnabled_.load(std::memory_order_acquire) && frame.cols > 0 && frame.rows > 0) {
-            if (cfg.enableGridSnap) {
-                // Grid-snap mode: snap to regular grid
-                double cellW = frame.cols * (1.0 - cfg.gridOverlap);
-                double cellH = frame.rows * (1.0 - cfg.gridOverlap);
-                if (cellW > 1.0 && cellH > 1.0) {
-                    long col = std::lround(insertPos.x / cellW);
-                    long row = std::lround(insertPos.y / cellH);
-                    insertPos.x = col * cellW;
-                    insertPos.y = row * cellH;
+        // ── Occupancy check: ALWAYS check if cell already captured ──────────────
+        // Regardless of grid-snap setting. Use minMovement-based cell size as default.
+        // This prevents re-capturing tiles when camera returns to same position.
+        if (stitchingEnabled_.load(std::memory_order_acquire) && cfg.minMovement > 0.5) {
+            // Use minMovement as cell size (simple, reliable)
+            double cellSize = cfg.minMovement;
+            long cellX = std::lround(insertPos.x / cellSize);
+            long cellY = std::lround(insertPos.y / cellSize);
+            uint64_t cellKey = encodeSnapCell(cellX, cellY);
 
-                    // Skip cell if already occupied
-                    uint64_t cellKey = encodeSnapCell(col, row);
-                    if (snapOccupied_.count(cellKey)) {
-                        globalPosition_ = insertPos;
-                        goto update_reference;
-                    }
-                }
-            } else if (cfg.minMovement > 0.5) {
-                // Fallback: use minMovement-based cell tracking when grid-snap is OFF
-                double fcell = std::max(cfg.minMovement, 1.0);
-                long fc = std::lround(insertPos.x / fcell);
-                long fr = std::lround(insertPos.y / fcell);
-                uint64_t cellKey = encodeSnapCell(fc, fr);
-                if (snapOccupied_.count(cellKey)) {
-                    goto update_reference;
-                }
+            if (snapOccupied_.count(cellKey)) {
+                // Cell already captured — SKIP insertion
+                goto update_reference;
             }
         }
 
