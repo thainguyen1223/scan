@@ -84,7 +84,11 @@
       "Bash(git commit -m ' *)",
       "Bash(cmd /c \"cd build_release && cmake --build . --config Release 2>&1\")",
       "PowerShell($exe = \"c:\\\\Newfolder\\\\congty\\\\ABTScanner\\\\build_release\\\\wsi_gui\\\\Release\\\\ABTScanner.exe\"; if\\(Test-Path $exe\\) { Get-Item $exe | Select-Object @{N=\"Time\";E={$_.LastWriteTime.ToString\\(\"HH:mm:ss\"\\)}}; \"✅ Build SUCCESS\" } else { \"❌ Build FAILED\" })",
-      "Bash(cmd /c \"build_release.bat 2>&1 | findstr /i error\")"
+      "Bash(cmd /c \"build_release.bat 2>&1 | findstr /i error\")",
+      "Bash(cmd /c \"cd build_release && cmake --build . --config Release 2>&1 | grep -iE \\\\\"error|warning\\\\\" | head -5\")",
+      "PowerShell($exe = \"c:\\\\Newfolder\\\\congty\\\\ABTScanner\\\\build_release\\\\wsi_gui\\\\Release\\\\ABTScanner.exe\"; if\\(Test-Path $exe\\) { \"✅ BUILD SUCCESS\"; Get-Item $exe | Select-Object @{N=\"Built\";E={$_.LastWriteTime.ToString\\(\"HH:mm:ss\"\\)}} } else { \"❌ BUILD FAILED\" })",
+      "Bash(rm -rf build_release)",
+      "Bash(cmd /c \"build_release.bat 2>&1 | findstr /i \\\\\"error\\\\\" | head -10\")"
     ]
   }
 }
