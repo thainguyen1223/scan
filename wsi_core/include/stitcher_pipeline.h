@@ -28,7 +28,7 @@ struct PipelineConfig {
     double blurThreshold = 60.0;        // Laplacian variance — lowered for slow movement (60 allows slight blur from slower scans)
 
     // Movement thresholds (in full-res pixels)
-    double minMovement = 40.0;          // Min movement before inserting a tile (40px spacing - slower capture)
+    double minMovement = 20.0;          // Min movement before inserting a tile (20px spacing - denser capture for full grid coverage)
     double maxMovement = 400.0;         // Max movement per frame before skipping tile insertion.
                                         // MUST stay below the phase correlator's unambiguous range:
                                         // processingWidth/2 / scale = 768/2 / (768/998) ≈ 499px.
@@ -96,7 +96,7 @@ struct PipelineConfig {
     // Grid row  = round(globalY / cellH)
     // Insert at (col × cellW, row × cellH)
     bool   enableGridSnap = true;   // Enable to eliminate drift entirely
-    double gridOverlap    = 0.30;  // Overlap fraction between adjacent cells (30% - better coverage)
+    double gridOverlap    = 0.50;  // Overlap fraction between adjacent cells (50% - full grid cell coverage)
 
     // Axis remapping — use when camera is physically mounted rotated 90°.
     // swapXY: exchange X and Y of the phase-correlation offset before applying
