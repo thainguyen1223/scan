@@ -895,24 +895,11 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
 cv::Mat StitcherPipeline::preprocessFrame(const cv::Mat& raw) {
     cv::Mat frame = raw;
 
-    // FOV crop
+    // FOV crop disabled — capture full lens coverage across all grid cells
     PipelineConfig cfg;
     {
         std::lock_guard<std::mutex> lk(configMutex_);
         cfg = config_;
-    }
-
-    if (cfg.enableFOVCrop) {
-        frame = cropToFOV(frame, fovROI_, cfg.fovBrightnessThreshold, cfg.fovMarginPixels, cfg.fovMarginPixelsX);
-
-        if (!fovMaskSet_ && !fovROI_.empty()) {
-            // Inscribed-square crop: all pixels are inside the circular FOV,
-            // so no circular FOV mask is needed. The feather mask alone handles
-            // edge blending. Setting a circular mask here would incorrectly
-            // zero the 4 corners of the inscribed square (which ARE inside
-            // the lens circle), causing dark seam artifacts.
-            fovMaskSet_ = true;
-        }
     }
 
     // Flat-field correction
