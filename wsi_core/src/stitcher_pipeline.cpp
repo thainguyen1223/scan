@@ -785,13 +785,11 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
         //     would land at the wrong spot and create ghost/seam artifacts.
         //     Exception: if ORB fallback was used (featurelessArea) we have no confidence
         //     score → allow insert (ORB already verified via RANSAC inliers).
-        // Adaptive confidence gate: stricter in low-texture regions.
-        // blurScore < 200 = sparse staining (mostly white) → phase correlation unreliable
-        //   → require 0.35 confidence (ORB-verified or high-confidence phase)
-        // blurScore >= 200 = good texture → 0.25 is sufficient
+        // Adaptive confidence gate: relaxed to accept partial cells.
+        // blurScore < 200 = sparse staining (mostly white) → accept 0.15+ confidence
+        // blurScore >= 200 = good texture → accept 0.10+ confidence
         bool lowTexture = (result.blurScore > 0.0 && result.blurScore < 200.0);
-        double confGate = lowTexture ? 0.35 : 0.25;  // raised: coarse-to-fine reliably reaches 0.30+
-                                                       // on good frames; tighter gate cuts false peaks
+        double confGate = lowTexture ? 0.15 : 0.10;  // relaxed: accept lower confidence to capture partial tiles
 
         bool goodConfidence = result.featurelessArea
                            || (result.phaseConfidence >= confGate);
@@ -1086,11 +1084,10 @@ bool StitcherPipeline::tryHybridRegistration(const cv::Mat& frame,
     bool phaseOk = tryPhaseCorrelation(frame, phaseOffset, phaseConf);
 
     // Step 2: Trust phase correlation directly only when confidence is high enough.
-    // strictMode (low-texture regions, blurScore < 200): raise the bar to 0.45 —
-    // mostly-white frames produce false phase peaks at confidence 0.20–0.35;
-    // ORB must cross-verify before we trust the result.
-    // Normal mode: 0.30 is sufficient when the image has adequate texture.
-    const double phaseOnlyThreshold = strictMode ? 0.45 : 0.30;
+    // strictMode (low-texture regions, blurScore < 200): accept 0.15+ —
+    // relaxed to capture partial cells even with lower confidence.
+    // Normal mode: accept 0.10+ confidence for better coverage.
+    const double phaseOnlyThreshold = strictMode ? 0.15 : 0.10;
 
     if (phaseOk && phaseConf > phaseOnlyThreshold) {
         offset = phaseOffset;

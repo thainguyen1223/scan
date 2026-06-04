@@ -25,7 +25,7 @@ class CameraAcquisition;
 // ─── Configuration ──────────────────────────────────────────────
 struct PipelineConfig {
     // Blur detection
-    double blurThreshold = 60.0;        // Laplacian variance — lowered for slow movement (60 allows slight blur from slower scans)
+    double blurThreshold = 30.0;        // Laplacian variance — accept slightly blurry frames to capture partial cells
 
     // Movement thresholds (in full-res pixels)
     double minMovement = 20.0;          // Min movement before inserting a tile (20px spacing - denser capture for full grid coverage)
