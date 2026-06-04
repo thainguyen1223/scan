@@ -389,17 +389,6 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
             insertTile(enhanced, globalPosition_, result.blurScore);
             storeKeyframe(gray, globalPosition_);
             result.captured = true;
-            // Register grid-snap occupancy for the first cell (always col=0, row=0)
-            if (cfg.enableGridSnap) {
-                snapOccupied_.insert(encodeSnapCell(0, 0));
-            }
-            // Fine-grained occupancy registration for first tile
-            if (cfg.minMovement > 0.5) {
-                double fcell = std::max(cfg.minMovement, 1.0);
-                long fc = std::lround(globalPosition_.x / fcell);
-                long fr = std::lround(globalPosition_.y / fcell);
-                snapOccupied_.insert(encodeSnapCell(fc, fr));
-            }
         }
         return result;
     }
@@ -764,21 +753,7 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
             // }
         }
 
-        // ── Occupancy check: ALWAYS check if cell already captured ──────────────
-        // Regardless of grid-snap setting. Use minMovement-based cell size as default.
-        // This prevents re-capturing tiles when camera returns to same position.
-        if (stitchingEnabled_.load(std::memory_order_acquire) && cfg.minMovement > 0.5) {
-            // Use minMovement as cell size (simple, reliable)
-            double cellSize = cfg.minMovement;
-            long cellX = std::lround(insertPos.x / cellSize);
-            long cellY = std::lround(insertPos.y / cellSize);
-            uint64_t cellKey = encodeSnapCell(cellX, cellY);
-
-            if (snapOccupied_.count(cellKey)) {
-                // Cell already captured — SKIP insertion
-                goto update_reference;
-            }
-        }
+        // Occupancy check disabled — capture everything, allow re-capture at same position
 
         // 10. Confidence gate: require decent phase confidence before inserting a tile.
         //     Low confidence (0.12–0.18) means position estimate is uncertain; the tile
@@ -816,14 +791,6 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
                         long row = std::lround(insertPos.y / cellH);
                         snapOccupied_.insert(encodeSnapCell(col, row));
                     }
-                }
-                // Fallback: Fine-grained occupancy registration (always — prevents
-                // re-capture when grid-snap is disabled).  Uses minMovement as cell size.
-                if (cfg.minMovement > 0.5) {
-                    double fcell = std::max(cfg.minMovement, 1.0);
-                    long fc = std::lround(insertPos.x / fcell);
-                    long fr = std::lround(insertPos.y / fcell);
-                    snapOccupied_.insert(encodeSnapCell(fc, fr));
                 }
             }
         }
