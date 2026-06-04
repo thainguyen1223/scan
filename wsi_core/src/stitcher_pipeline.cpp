@@ -797,24 +797,8 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
                            || (result.phaseConfidence >= confGate);
 
         if (!isBlurry && goodConfidence && stitchingEnabled_.load(std::memory_order_acquire)) {
-            // Proximity guard: after the scan has some tiles, a position that is completely
-            // isolated from all existing tiles with only moderate confidence is a strong
-            // signal of a wrong phase/ORB estimate.  Require either:
-            //   (a) at least one tile within a 3-frame neighbourhood (normal scan progression), OR
-            //   (b) high confidence (≥ 0.50) even if isolated (rare but legitimate large jump).
-            bool allowInsert = true;
-            if (tileCount_ >= 10) {
-                const int OFF = 50000;
-                int sx = static_cast<int>(std::round(globalPosition_.x)) + OFF - frame.cols;
-                int sy = static_cast<int>(std::round(globalPosition_.y)) + OFF - frame.rows;
-                float nearby = pyramid_->getContentFraction(sx, sy, frame.cols * 3, frame.rows * 3);
-                // Block if isolated position with low confidence (spurious phase peak)
-                if (nearby < 0.02f && result.phaseConfidence < 0.50) {
-                    allowInsert = false;
-                }
-            }
-
-            if (allowInsert) {
+            // Insert tile — no proximity/fullness guard, capture everything scanned
+            {
                 // Mild contrast boost — keep it very subtle to avoid inter-tile
                 // brightness mismatch that shows as visible seam patches.
                 cv::Mat enhanced;
