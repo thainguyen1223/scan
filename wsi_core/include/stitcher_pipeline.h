@@ -28,7 +28,7 @@ struct PipelineConfig {
     double blurThreshold = 30.0;        // Laplacian variance — accept slightly blurry frames to capture partial cells
 
     // Movement thresholds (in full-res pixels)
-    double minMovement = 20.0;          // Min movement before inserting a tile (20px spacing - denser capture for full grid coverage)
+    double minMovement = 1.0;           // Min movement before inserting a tile (1px - capture everything scanned)
     double maxMovement = 400.0;         // Max movement per frame before skipping tile insertion.
                                         // MUST stay below the phase correlator's unambiguous range:
                                         // processingWidth/2 / scale = 768/2 / (768/998) ≈ 499px.
