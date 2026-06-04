@@ -794,8 +794,8 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
         bool goodConfidence = result.featurelessArea
                            || (result.phaseConfidence >= confGate);
 
-        if (!isBlurry && goodConfidence && stitchingEnabled_.load(std::memory_order_acquire)) {
-            // Insert tile — no proximity/fullness guard, capture everything scanned
+        if (goodConfidence && stitchingEnabled_.load(std::memory_order_acquire)) {
+            // Insert tile — no blur check, no proximity guard, capture everything scanned
             {
                 // Mild contrast boost — keep it very subtle to avoid inter-tile
                 // brightness mismatch that shows as visible seam patches.
