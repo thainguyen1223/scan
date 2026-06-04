@@ -95,7 +95,7 @@ struct PipelineConfig {
     // Grid col  = round(globalX / cellW)
     // Grid row  = round(globalY / cellH)
     // Insert at (col × cellW, row × cellH)
-    bool   enableGridSnap = true;   // Enable to eliminate drift entirely
+    bool   enableGridSnap = false;  // Disabled — use raw X,Y coordinates from phase correlation
     double gridOverlap    = 0.50;  // Overlap fraction between adjacent cells (50% - full grid cell coverage)
 
     // Axis remapping — use when camera is physically mounted rotated 90°.
