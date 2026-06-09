@@ -15,6 +15,9 @@
 #include <grbl_stage.h>
 #endif
 
+#include <thread>
+#include <chrono>
+
 #include <camera_acquisition.h>
 #include <stitching_canvas.h>
 #include <preprocess.h>
@@ -551,6 +554,7 @@ void MainWindow::onNewProject() {
         pipeline_->setConfig(cfg);
         pipeline_->setStitchingEnabled(false);
         pipeline_->resetSession();
+        glRenderer_->clearCapturedCells();
         pipeline_->start(camera_.get());
         statusLabel_->setText(LM_TR("Dự án mới — đang xem trước camera","New project — camera preview active"));
     } else {
@@ -928,6 +932,7 @@ void MainWindow::onCameraConnected() {
         pipeline_->setConfig(cfg);
         pipeline_->setStitchingEnabled(false);
         pipeline_->resetSession();   // Reset FOV cache & tracking — same as Reset button
+        glRenderer_->clearCapturedCells();
         pipeline_->start(camera_.get());
     }
 }
@@ -1017,6 +1022,7 @@ void MainWindow::onAcquisitionReset() {
         pipeline_->setConfig(cfg);
         pipeline_->setStitchingEnabled(false);
         pipeline_->resetSession();          // Clears pyramid and tracking state
+        glRenderer_->clearCapturedCells();
         pipeline_->start(camera_.get());    // Restart in preview mode
     }
 
@@ -1189,10 +1195,6 @@ void MainWindow::onStageSettings() {
 }
 
 void MainWindow::onStartScan() {
-    // F5 = toggle Start/Stop scanning using the new StitcherPipeline system.
-    // The old ScanController (MockStage) path has been removed — it never moved
-    // the real stage and always reported "Scan Complete" with 0 tiles.
-
     if (!camera_->isOpen()) {
         QMessageBox::warning(this, LM_TR("Chưa kết nối camera","Camera Not Connected"),
             LM_TR("Vui lòng kết nối camera trước khi quét.\n"
@@ -1203,10 +1205,9 @@ void MainWindow::onStartScan() {
     }
 
     if (isAcquiring_) {
-        // F5 while scanning → stop
         acquisitionPanel_->stopScanning();
-    } else {
-        // F5 to start → delegate to acquisition panel (StitcherPipeline)
-        acquisitionPanel_->startScanning();
+        return;
     }
+
+    acquisitionPanel_->startScanning();
 }

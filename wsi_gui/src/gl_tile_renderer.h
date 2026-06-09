@@ -17,6 +17,7 @@
 
 #include <opencv2/core.hpp>
 #include <unordered_map>
+#include <unordered_set>
 #include <list>
 #include <memory>
 #include <vector>
@@ -68,6 +69,13 @@ public:
     // ── Status overlay ──────────────────────────────────────────
     void setStatus(const wsi::PipelineStatus& status);
 
+    // ── Scan grid overlay ───────────────────────────────────────
+    // Shows which grid cells have been captured during auto grid scan.
+    // Each cell covers one camera frame (cellW × cellH world pixels).
+    void initScanGrid(int rows, int cols, double cellW, double cellH);
+    void clearCapturedCells();
+    void markCellCaptured(int row, int col);
+
     // ── Coordinate transform (public for external use) ──────────
     QPointF worldToScreen(const QPointF& world) const;
     QPointF screenToWorld(const QPointF& screen) const;
@@ -109,6 +117,7 @@ private:
     void drawMinimap();
     void drawStatusOverlay();
     void drawRuler();
+    void drawScanGridOverlay();
 
     // ── Shader setup ────────────────────────────────────────────
     void initTileShader();
@@ -215,4 +224,16 @@ private:
 
     // GL state
     bool glInitialized_ = false;
+
+    // ── Scan grid state ──────────────────────────────────────────
+    int scanGridRows_ = 0;
+    int scanGridCols_ = 0;
+    double scanCellW_  = 0.0;
+    double scanCellH_  = 0.0;
+    std::unordered_set<uint64_t> capturedCells_;  // encoded (row<<32|col)
+
+    static uint64_t encodeCapturedCell(int row, int col) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(row)) << 32)
+             | static_cast<uint64_t>(static_cast<uint32_t>(col));
+    }
 };

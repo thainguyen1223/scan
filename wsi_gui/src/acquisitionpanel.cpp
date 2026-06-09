@@ -397,6 +397,7 @@ void AcquisitionPanel::retranslateUi() {
 
     gridSnapLbl_->setText(       LM_TR("Căn lưới:",        "Grid Snap:"));
     gridOverlapLbl_->setText(    LM_TR("Overlap lưới:",    "Grid Overlap:"));
+
     gridSnapCheck_->setToolTip(
         LM_TR("Snap tile vào ô lưới gần nhất — loại bỏ drift, đúng tọa độ cho snake scan",
               "Snap each tile to nearest grid cell — eliminates drift, correct coords for snake scan"));

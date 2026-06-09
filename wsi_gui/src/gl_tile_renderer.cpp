@@ -213,6 +213,7 @@ void GlTileRenderer::paintGL() {
     // Each overlay function manages its own QPainter begin/end.
     // Do NOT create a QPainter here — two concurrent painters on the same
     // QOpenGLWidget cause undefined behaviour and blurry/corrupt text.
+    if (scanGridRows_ > 0)            drawScanGridOverlay();
     if (showGrid_)                    drawGrid();
     if (showMinimap_ && !pyramid_->isEmpty()) drawMinimap();
     drawStatusOverlay();
@@ -398,6 +399,61 @@ void GlTileRenderer::drawGrid() {
         QPointF left = worldToScreen(QPointF(topLeftW.x(), y));
         QPointF right = worldToScreen(QPointF(bottomRightW.x(), y));
         painter.drawLine(left, right);
+    }
+    painter.end();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// Scan Grid Overlay
+// ═══════════════════════════════════════════════════════════════
+
+void GlTileRenderer::initScanGrid(int rows, int cols, double cellW, double cellH) {
+    scanGridRows_ = rows;
+    scanGridCols_ = cols;
+    scanCellW_    = cellW;
+    scanCellH_    = cellH;
+    capturedCells_.clear();
+    needsRepaint_ = true;
+}
+
+void GlTileRenderer::clearCapturedCells() {
+    capturedCells_.clear();
+    needsRepaint_ = true;
+}
+
+void GlTileRenderer::markCellCaptured(int row, int col) {
+    capturedCells_.insert(encodeCapturedCell(row, col));
+    needsRepaint_ = true;
+    update();
+}
+
+void GlTileRenderer::drawScanGridOverlay() {
+    if (scanGridRows_ <= 0 || scanGridCols_ <= 0 || scanCellW_ <= 0 || scanCellH_ <= 0)
+        return;
+
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, false);
+
+    for (int r = 0; r < scanGridRows_; ++r) {
+        for (int c = 0; c < scanGridCols_; ++c) {
+            double worldX = c * scanCellW_;
+            double worldY = r * scanCellH_;
+
+            QPointF topLeft  = worldToScreen(QPointF(worldX,             worldY));
+            QPointF botRight = worldToScreen(QPointF(worldX + scanCellW_, worldY + scanCellH_));
+            QRectF cellRect(topLeft, botRight);
+
+            bool captured = capturedCells_.count(encodeCapturedCell(r, c)) > 0;
+            if (captured) {
+                // Captured: green semi-transparent fill + green outline
+                painter.fillRect(cellRect, QColor(0, 200, 80, 50));
+                painter.setPen(QPen(QColor(0, 220, 80, 200), 2));
+            } else {
+                // Pending: white outline only
+                painter.setPen(QPen(QColor(220, 220, 220, 100), 1));
+            }
+            painter.drawRect(cellRect);
+        }
     }
     painter.end();
 }
@@ -1032,7 +1088,7 @@ void GlTileRenderer::toggleFollowCamera() {
 void GlTileRenderer::wheelEvent(QWheelEvent* event) {
     followCamera_ = false;
     followAnimating_ = false;  // Stop smooth-follow animation on manual zoom
-    followResumeTimer_->start(); // auto-resume follow after idle
+    followResumeTimer_->stop();  // Don't auto-resume — wait for explicit scan start
 
     double factor = event->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15;
     double oldZoom = zoom_;
@@ -1068,7 +1124,7 @@ void GlTileRenderer::mousePressEvent(QMouseEvent* event) {
         setCursor(Qt::ClosedHandCursor);
         followCamera_ = false;
         followAnimating_ = false;  // Stop smooth-follow animation on manual pan
-        followResumeTimer_->start(); // auto-resume follow after idle
+        followResumeTimer_->stop();  // Don't auto-resume — wait for explicit scan start
         event->accept();
     }
 }

@@ -5,6 +5,7 @@
 #include <opencv2/features2d.hpp>
 #include <opencv2/calib3d.hpp>
 #include <cmath>
+#include <climits>
 #include <algorithm>
 #include <numeric>
 
@@ -102,6 +103,8 @@ void StitcherPipeline::resetTracking() {
     // This preserves occupancy history so backward scans don't re-capture
     // tiles from the previous scan region. Users can manually clear it if needed.
     // snapOccupied_.clear();
+    blurSkipped_.clear();  // Clear blur-skipped cells for new scan
+    cellBlurScores_.clear();  // Clear blur score tracking for new scan
     smoothVelocity_ = {0, 0};
     // Note: tileCount_ is intentionally NOT reset — pyramid tiles remain valid.
 }
@@ -127,6 +130,8 @@ void StitcherPipeline::resetSession() {
     poseConstraints_.clear();
     lastGlobalAlignTile_ = 0;
     snapOccupied_.clear();
+    blurSkipped_.clear();
+    cellBlurScores_.clear();
     smoothVelocity_ = {0, 0};
 
     {
@@ -182,15 +187,9 @@ PipelineStatus StitcherPipeline::lastStatus() const {
 // ════════════════════════════════════════════════════════════════
 
 void StitcherPipeline::captureLoop() {
-    // Track camera frame counter to avoid re-processing the same frame.
-    // ToupCam re-serves the latest frame on every grabFrame call until the SDK
-    // delivers a new one; without dedup the ring buffer fills with duplicates,
-    // causing phase correlation to report (0,0) / conf=1.0 forever.
-    // getFrameCount() returns 0 for non-ToupCam backends — check is bypassed.
     uint64_t lastSeenFrameCount = camera_->getFrameCount();
 
     while (!stopRequested_.load(std::memory_order_acquire)) {
-        // Skip if no new frame from camera yet (ToupCam only)
         uint64_t currentFrameCount = camera_->getFrameCount();
         if (currentFrameCount > 0 && currentFrameCount == lastSeenFrameCount) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -199,16 +198,16 @@ void StitcherPipeline::captureLoop() {
 
         Frame* slot = ringBuffer_.tryBeginWrite();
         if (!slot) {
-            // Buffer full - stitcher is behind. Yield briefly.
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
-            continue;
+            // Buffer full - stitcher is behind. Skip oldest frame instead of blocking.
+            ringBuffer_.readNewest();
+            ringBuffer_.endRead();
+            slot = ringBuffer_.tryBeginWrite();
+            if (!slot) continue;
         }
 
-        // Grab frame directly into pre-allocated slot
         int64_t ts = 0;
         bool ok = camera_->grabFrame(slot->image, ts);
         if (!ok) {
-            // Camera error - yield and retry
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             continue;
         }
@@ -218,14 +217,14 @@ void StitcherPipeline::captureLoop() {
         slot->sequence = captureFrameCount_++;
         ringBuffer_.endWrite();
 
-        // Optional throttle
         PipelineConfig cfg;
         {
             std::lock_guard<std::mutex> lk(configMutex_);
             cfg = config_;
         }
+        // At 34fps camera → 29ms per frame. Minimal throttle to avoid stalls.
         if (cfg.captureIntervalMs > 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(cfg.captureIntervalMs));
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::max(1, cfg.captureIntervalMs / 2)));
         }
     }
 }
@@ -245,54 +244,64 @@ void StitcherPipeline::stitcherLoop() {
 
         auto t0 = std::chrono::steady_clock::now();
 
-        // Clone the frame data since we'll release the ring buffer slot
-        cv::Mat rawFrame = frame->image.clone();
+        bool isStitching = stitchingEnabled_.load(std::memory_order_acquire);
         ringBuffer_.endRead();
-
         ++stitchFrameCount_;
 
-        // Preprocess: FOV crop, flat-field, exposure compensation
-        cv::Mat preprocessed = preprocessFrame(rawFrame);
+        ProcessResult result;
 
-        // Post-processing: brightness, contrast, saturation
-        cv::Mat postProcessed = postProcessFrame(preprocessed);
+        // ── PREVIEW MODE: Skip phase correlation entirely for speed ──────────
+        if (!isStitching) {
+            // Only emit live frame, skip all processing
+            auto nowLive = std::chrono::steady_clock::now();
+            double sinceLastLive = std::chrono::duration<double, std::milli>(nowLive - lastLiveEmit_).count();
+            if (sinceLastLive >= 67.0) {  // 15 FPS
+                cv::Mat displayFrame;
+                int maxDim = std::max(frame->image.cols, frame->image.rows);
+                if (maxDim > 512) {
+                    double s = 512.0 / maxDim;
+                    cv::resize(frame->image, displayFrame, cv::Size(), s, s, cv::INTER_AREA);
+                } else {
+                    displayFrame = frame->image.clone();
+                }
+                static constexpr int CANVAS_OFFSET = 50000;
+                double liveX = globalPosition_.x + CANVAS_OFFSET;
+                double liveY = globalPosition_.y + CANVAS_OFFSET;
+                emit liveFrameReady(displayFrame, liveX, liveY, frame->image.cols, frame->image.rows, 0.0);
+                lastLiveEmit_ = nowLive;
+            }
+        } else {
+            // ── STITCHING MODE: Full processing ──────────────────────────────
+            cv::Mat rawFrame = frame->image.clone();
+            cv::Mat preprocessed = preprocessFrame(rawFrame);
+            cv::Mat processedFrame = postProcessFrame(preprocessed);
+            result = processFrame(processedFrame, /*alreadyPreprocessed=*/true);
 
-        // Process the post-processed frame (skip internal preprocessing)
-        ProcessResult result = processFrame(postProcessed, /*alreadyPreprocessed=*/true);
+            // Emit live frame for stitching mode (throttled to 15 FPS)
+            auto nowLive = std::chrono::steady_clock::now();
+            double sinceLastLive = std::chrono::duration<double, std::milli>(nowLive - lastLiveEmit_).count();
+            if (sinceLastLive >= 67.0) {
+                cv::Mat displayFrame;
+                int maxDim = std::max(processedFrame.cols, processedFrame.rows);
+                if (maxDim > 512) {
+                    double s = 512.0 / maxDim;
+                    cv::resize(processedFrame, displayFrame, cv::Size(), s, s, cv::INTER_AREA);
+                } else {
+                    displayFrame = processedFrame.clone();
+                }
+                static constexpr int CANVAS_OFFSET = 50000;
+                double liveX = globalPosition_.x + CANVAS_OFFSET;
+                double liveY = globalPosition_.y + CANVAS_OFFSET;
+                emit liveFrameReady(displayFrame, liveX, liveY, processedFrame.cols, processedFrame.rows, result.blurScore);
+                lastLiveEmit_ = nowLive;
+            }
+        }
 
         // Compute timing
         auto t1 = std::chrono::steady_clock::now();
         double processMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-        // Emit live frame for canvas overlay — throttled to 30 FPS
-        // Use the CROPPED (preprocessed) frame so the live overlay matches
-        // the rectangular tiles and doesn't show circular black borders.
-        static constexpr int CANVAS_OFFSET = 50000;
-        auto nowLive = std::chrono::steady_clock::now();
-        double sinceLastLive = std::chrono::duration<double, std::milli>(nowLive - lastLiveEmit_).count();
-        if (sinceLastLive >= 33.0) {
-            // World dimensions = cropped frame size (same as inserted tiles)
-            double worldW = postProcessed.cols;
-            double worldH = postProcessed.rows;
-
-            // Position: tiles are placed at globalPosition + CANVAS_OFFSET;
-            // the live frame uses the same coordinate space.
-            double liveX = globalPosition_.x + CANVAS_OFFSET;
-            double liveY = globalPosition_.y + CANVAS_OFFSET;
-
-            // Downscale display frame to max 1024 on longest side
-            cv::Mat displayFrame;
-            int maxDim = std::max(postProcessed.cols, postProcessed.rows);
-            if (maxDim > 1024) {
-                double s = 1024.0 / maxDim;
-                cv::resize(postProcessed, displayFrame, cv::Size(), s, s, cv::INTER_AREA);
-            } else {
-                displayFrame = postProcessed.clone();  // sub-matrix có step sai → clone để liên tục
-            }
-
-            emit liveFrameReady(displayFrame, liveX, liveY, worldW, worldH, result.blurScore);
-            lastLiveEmit_ = nowLive;
-        }
+        // Live frame emission handled in preview/stitching branches above
 
         // Throttle status updates to ~20 Hz
         auto now = std::chrono::steady_clock::now();
@@ -316,7 +325,12 @@ void StitcherPipeline::stitcherLoop() {
 
             PipelineStatus status;
             status.position = globalPosition_;
-            status.tileCount = tileCount_;
+            {
+                int maxCells = (config_.gridRows > 0 && config_.gridCols > 0)
+                    ? config_.gridRows * config_.gridCols
+                    : INT_MAX;
+                status.tileCount = std::min((int)snapOccupied_.size(), maxCells);
+            }
             status.keyframeCount = static_cast<int>(keyframes_.size());
             status.totalFrames = frame->sequence;
             status.captureFps = capFps;
@@ -351,488 +365,256 @@ void StitcherPipeline::stitcherLoop() {
 StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& input, bool alreadyPreprocessed) {
     ProcessResult result;
 
-    // Read config once per frame
     PipelineConfig cfg;
     {
         std::lock_guard<std::mutex> lk(configMutex_);
         cfg = config_;
     }
 
-    // 1. Preprocess: FOV crop, flat-field, exposure compensation
     cv::Mat frame = alreadyPreprocessed ? input : preprocessFrame(input);
-
-    // 2. Blur check
     cv::Mat gray;
     cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
     result.blurScore = computeBlurScore(gray);
 
-    bool isBlurry = false;
-    if (result.blurScore < cfg.blurThreshold) {
-        result.tooBlurry = true;
-        isBlurry = true;
-        // Bắt buộc KHÔNG RETURN ở đây!
-        // Giải phẫu học thuật toán: Nếu cắt đứt track tại đây vì hình mờ,
-        // khung hình nét tiếp theo sẽ bị cách quá xa, mất 100% overlap,
-        // dẫn tới rớt track hoàn toàn. Ta phải tính offset của cả hình mờ.
-    }
-
-    // 3. First frame - set reference; insert tile only when stitching is enabled
+    // 1. First frame initialization
     if (!hasFirstFrame_) {
         correlator_.setReference(gray);
         lastFrame_ = gray;
         hasFirstFrame_ = true;
+        lastMovement_ = 0.0;
+        stillFrameCount_ = 0;
+        lastGoodPosition_ = globalPosition_;  // Store first clear frame position
 
         if (stitchingEnabled_.load(std::memory_order_acquire)) {
-            cv::Mat enhanced;
-            frame.convertTo(enhanced, -1, 1.04, -5);  // Same as all other tiles — no seam from first tile
-            enhanced = sharpenForScan(enhanced);
-            insertTile(enhanced, globalPosition_, result.blurScore);
-            storeKeyframe(gray, globalPosition_);
-            result.captured = true;
-        }
-        return result;
-    }
-
-    // 4 + 5. Hybrid registration: phase correlation + ORB cross-verification.
-    //
-    // Previously: phase correlation ran alone; ORB only fired when phase FAILED.
-    // Problem:    phase correlation can return a plausible-looking but WRONG offset
-    //             with confidence just above the threshold (0.15–0.25), especially
-    //             on sparse IHC images (mostly white background).  That wrong offset
-    //             was accepted and accumulated into a visible drift/step in the stitch.
-    //
-    // Fix:        always use tryHybridRegistration() which internally:
-    //               a) runs phase correlation
-    //               b) if phase confidence < 0.30 → also runs ORB
-    //               c) if both agree (< 15px diff): use weighted average (most accurate)
-    //               d) if they disagree: prefer ORB (rotation-invariant, more robust
-    //                  on sparse staining images)
-    //             ORB only fires on uncertain frames, so the extra cost is minimal.
-    cv::Point2d offset;
-    double confidence = 0.0;
-    bool translationFound = false;
-
-    if (cfg.enableORBFallback) {
-        // Low-texture detection: blurScore < 200 means sparse staining / mostly white frame.
-        // Phase correlation is unreliable here (false peaks on blank background).
-        // strictMode forces ORB to always verify the phase result.
-        bool lowTexture = (result.blurScore > 0.0 && result.blurScore < 200.0);
-
-        bool hybridOk = tryHybridRegistration(gray, offset, confidence, lowTexture);
-        result.phaseConfidence = confidence;
-        if (hybridOk) {
-            translationFound = true;
-            result.movement = std::sqrt(offset.x * offset.x + offset.y * offset.y);
-        } else {
-            result.featurelessArea = true;
-        }
-    } else {
-        // Phase only (ORB disabled in config)
-        bool phaseOk = tryPhaseCorrelation(gray, offset, confidence);
-        result.phaseConfidence = confidence;
-        if (phaseOk) {
-            translationFound = true;
-            result.movement = std::sqrt(offset.x * offset.x + offset.y * offset.y);
-        } else {
-            result.featurelessArea = true;
-        }
-    }
-
-    // 6. If no translation found, attempt relocalization
-    if (!translationFound) {
-        consecutiveFailures_++;
-
-        if (consecutiveFailures_ > 5 && cfg.enableRelocalization) {
-            trackingLost_ = true;
-            cv::Point2d newPos;
-            if (tryRelocalize(gray, newPos)) {
-                globalPosition_ = newPos;
-                correlator_.setReference(gray);
-                lastFrame_ = gray;
-                trackingLost_ = false;
-                consecutiveFailures_ = 0;
-                result.relocalized = true;
-                // Guard: suppress tile insertion for the next N frames while phase
-                // correlation re-establishes a stable reference.  This prevents the
-                // first few post-relocalization frames (which may still have uncertain
-                // position) from writing misaligned tiles over existing scan data.
-                postRelocGuardFrames_ = kPostRelocGuardFrames;
-                return result;
-            }
-        }
-
-        // Soft tracking reset — applies in BOTH preview and stitching modes.
-        //
-        // On sparse slides (cytology, IHC with mostly-white background) the camera
-        // frequently passes over featureless regions where phase correlation AND ORB
-        // both fail to find matches.  In stitching mode the old code never reset the
-        // reference, so consecutiveFailures_ grew without bound and the scan
-        // effectively froze: the canvas stopped accumulating tiles even though the
-        // user continued scanning.
-        //
-        // Fix: after 30 consecutive failures (≈0.5 s at 60 fps), unconditionally
-        // reset the phase-correlation reference to the current frame.  This allows
-        // the correlator to re-lock onto whatever the camera sees next.
-        //
-        // globalPosition_ is deliberately NOT reset.  Tile coordinates for the
-        // resumed scan will be relative to the last successfully tracked position,
-        // maintaining spatial continuity with the existing canvas even across the gap.
-        if (consecutiveFailures_ > 30) {
-            if (isBlurry) {
-                correlator_.setReference(gray);          // coarse only — don't store blurry original
-            } else {
-                correlator_.setReferenceWithOriginal(gray);
-            }
-            lastFrame_ = gray;
-            consecutiveFailures_ = 0;
-            trackingLost_ = false;
-            return result;
-        }
-
-        result.trackingLost = true;
-        result.matchFailed = true;
-        return result;
-    }
-
-    // 7. Check movement thresholds
-    if (result.movement < cfg.minMovement) {
-        result.notEnoughMovement = true;
-        // Do NOT update correlator reference here — we need to accumulate
-        // movement since the last captured tile.  The reference stays at the
-        // last-captured frame so successive small movements add up until
-        // the threshold is reached.
-        return result;
-    }
-    // ── Velocity EMA + per-axis Nyquist wrap detection ──────────────────────
-    // Must happen BEFORE globalPosition_ update.
-    //
-    // With non-uniform DFT scaling (scaleY ≠ scaleX for non-square cameras),
-    // each axis has its own Nyquist limit:
-    //   X Nyquist = (phaseProcessingWidth/2)  / scaleX  ≈ 1024 px (2048-wide camera)
-    //   Y Nyquist = (phaseProcessingHeight/2) / scaleY  ≈  540 px (1080-tall camera)
-    //
-    // A Y translation ≥ Y Nyquist aliases in the DFT and is reported in the WRONG
-    // DIRECTION.  Example: camera moves DOWN 800 px → DFT wraps → reports UP 280 px.
-    //
-    // Two detection layers:
-    //   Layer A: |offset.y| > nyquistY × 0.85  (catches wraps that appear large)
-    //   Layer B: current offset is in the OPPOSITE direction from the velocity EMA
-    //            AND its magnitude > 35% of Y Nyquist  (catches wraps that appear small)
-    {
-        // Velocity EMA: alpha=0.35 gives fast directional tracking while still
-        // smoothing out single-frame jitter that would cause false positives.
-        constexpr double kVelAlpha   = 0.35;
-        constexpr double kVelAlphaInv = 1.0 / (1.0 - kVelAlpha);  // ≈ 1.538
-
-        // Save pre-update velocity for undo if this frame is rejected.
-        cv::Point2d prevVel = smoothVelocity_;
-        smoothVelocity_.x = kVelAlpha * offset.x + (1.0 - kVelAlpha) * smoothVelocity_.x;
-        smoothVelocity_.y = kVelAlpha * offset.y + (1.0 - kVelAlpha) * smoothVelocity_.y;
-
-        double pscaleX = static_cast<double>(cfg.phaseProcessingWidth)  / frame.cols;
-        double pscaleY = static_cast<double>(cfg.phaseProcessingHeight) / frame.rows;
-        double nyquistX = (cfg.phaseProcessingWidth  / 2.0) / pscaleX;
-        double nyquistY = (cfg.phaseProcessingHeight / 2.0) / pscaleY;
-
-        // Layer A: magnitude ≥ 85 % of axis Nyquist → DFT result is near-aliased
-        bool layerA = (std::abs(offset.x) > nyquistX * 0.85 ||
-                       std::abs(offset.y) > nyquistY * 0.85);
-
-        // Layer B: sign-flip relative to recent velocity with non-trivial magnitude.
-        // yFlipThresh ≈ 189 px for 1080-row camera.
-        // A genuine fast-reversal of this size is rare; a DFT-wrapped movement
-        // almost always appears at this magnitude in the opposite direction.
-        bool yFlip = (std::abs(prevVel.y) > 15.0)
-                  && (std::abs(offset.y)  > nyquistY * 0.35)
-                  && (offset.y * prevVel.y < 0);
-        bool xFlip = (std::abs(prevVel.x) > 15.0)
-                  && (std::abs(offset.x)  > nyquistX * 0.35)
-                  && (offset.x * prevVel.x < 0);
-
-        // Layer C: spurious cross-axis component during a single-axis scan.
-        // On sparse IHC / cytology slides (mostly white background) the DFT
-        // returns false Y offsets while the camera moves horizontally.
-        //
-        // horizDom multiplier changed 3.0→2.0: with multiplier 3.0, sustained
-        // Y coupling of 34%+ in the velocity EMA kept horizDom < 0 permanently,
-        // so Layer C NEVER fired during the scan — the continuous upward drift
-        // went undetected.  With 2.0, Layer C activates once vel_x > 2×vel_y,
-        // catching coupling up to ~45% in steady-state scanning.
-        //
-        // Magnitude threshold changed 15%→8%: the 15% gate (162 px on 1080p)
-        // was above the typical spurious Y of 60–120 px, so those slipped through
-        // even when horizDom was positive.  8% (≈86 px) closes that gap.
-        //
-        // The offset.x guard (|offset.x| > 0.5×|offset.y|) is preserved to
-        // prevent false positives during legitimate inter-row Y steps where the
-        // camera has stopped its X movement (offset.x ≈ 0).
-        double horizDom = std::abs(smoothVelocity_.x) - std::abs(smoothVelocity_.y) * 2.0 - 10.0;
-        double vertDom  = std::abs(smoothVelocity_.y) - std::abs(smoothVelocity_.x) * 2.0 - 10.0;
-        bool yStepInHScan = (horizDom > 0.0)
-                         && (std::abs(offset.y) > frame.rows * 0.08)
-                         && (std::abs(offset.x) > std::abs(offset.y) * 0.5);
-        bool xStepInVScan = (vertDom  > 0.0)
-                         && (std::abs(offset.x) > frame.cols * 0.08)
-                         && (std::abs(offset.y) > std::abs(offset.x) * 0.5);
-        bool layerC = yStepInHScan || xStepInVScan;
-
-        bool layerB = xFlip || yFlip;
-
-        if (layerA || layerB || layerC) {
-            // Aliased / suspicious result — do NOT update globalPosition_.
-            smoothVelocity_ = prevVel;  // restore pre-frame velocity
-            result.tooMuchMovement = true;
-            correlator_.setReference(gray);
-            lastFrame_ = gray;
-            consecutiveFailures_ = 0;
-            trackingLost_ = false;
-            return result;
-        }
-
-        // Normal movement within per-axis Nyquist: gate on total magnitude
-        // using the tighter (Y) Nyquist.
-        double nyquist = std::min(nyquistX, nyquistY);
-        double effectiveMax = std::min(nyquist * 0.80,
-                                       static_cast<double>(cfg.maxMovement) * 2.0);
-        if (result.movement > effectiveMax) {
-            result.tooMuchMovement = true;
-        }
-    }
-
-    // 8. Axis remapping (optional, configured via PipelineConfig).
-    // Applied before axis-dominance suppression so the dominant-axis logic
-    // operates in the remapped coordinate frame.
-    if (cfg.swapXY) std::swap(offset.x, offset.y);
-    if (cfg.flipX)  offset.x = -offset.x;
-    if (cfg.flipY)  offset.y = -offset.y;
-
-    // 8. Axis-dominance suppression.
-    // When the user scans along a single axis (horizontal row or vertical column),
-    // the minor-axis component should be zero. In practice, microscope stage
-    // mechanics cause slight Y coupling during X movement (and vice versa), and
-    // the phase correlator picks this up as small cross-axis offsets that
-    // accumulate into visible diagonal drift over a long scan.
-    //
-    // Rule: if one axis is ≥ 2× the other, treat the scan as single-axis and
-    // zero out the minor axis.  kDomRatio = 2.0 suppresses Y when Y < 50% of X,
-    // covering the common startup transient where stage acceleration causes
-    // 30–50% Y coupling on the very first frame of horizontal movement.
-    // With 3.0 (old value), 40% Y coupling (e.g. offset.x=150, offset.y=60)
-    // slipped through (150 < 180) and caused a visible upward jerk at scan start.
-    // With 2.0 the same case is caught (150 > 120).
-    // With 1.5 (new value), catches diagonal scans better — suppress minor axis
-    // when it's only 1.5× smaller, preventing drift on 45° scans.
-    {
-        double ax = std::abs(offset.x);
-        double ay = std::abs(offset.y);
-        constexpr double kDomRatio = 1.5;
-        if (ax > kDomRatio * ay) {
-            offset.y = 0.0;  // horizontal scan — suppress Y drift
-        } else if (ay > kDomRatio * ax) {
-            offset.x = 0.0;  // vertical scan — suppress X drift
-        }
-        result.movement = std::sqrt(offset.x * offset.x + offset.y * offset.y);
-    }
-
-    // Update global position (only for translations that passed the per-axis
-    // Nyquist ambiguity check — direction is reliable at this point).
-    globalPosition_.x += offset.x;
-    globalPosition_.y += offset.y;
-
-    // 8c. Reject tile for excessive movement (position was still updated so
-    //     tracking stays valid for large-but-correct movements).
-    if (result.tooMuchMovement) {
-        correlator_.setReference(gray);
-        lastFrame_ = gray;
-        consecutiveFailures_ = 0;
-        trackingLost_ = false;
-        return result;
-    }
-
-    // 8b. Canvas-anchor correction — refine accumulated drift when returning to a
-    //     previously-scanned area.  Phase-correlates the current camera frame against
-    //     the rendered canvas at the estimated position; if the match is confident,
-    //     the correction is applied to globalPosition_.
-    if (stitchingEnabled_.load(std::memory_order_acquire) && tileCount_ >= 5) {
-        cv::Point2d canvasCorrection;
-        if (tryCanvasAnchor(gray, canvasCorrection)) {
-            // Axis-dominance suppression for canvas anchor corrections.
-            //
-            // Root cause of "lệch lên xuống khi scan ngang" (Y oscillation during
-            // horizontal scanning):
-            //   - Canvas anchor fires on every frame once tileCount ≥ 5, because
-            //     consecutive tiles heavily overlap (only 60–100 px apart on a
-            //     ~1000 px wide frame → 90%+ coverage at each new position).
-            //   - On sparse IHC / cytology slides (mostly white background), the
-            //     phase correlation inside tryCanvasAnchor() returns a noisy Y
-            //     offset with confidence just above MIN_CONF (0.55).
-            //   - This wrong Y correction is applied to globalPosition_ every
-            //     frame → tiles zigzag up and down.
-            //   - In preview mode tileCount = 0, so canvas anchor never fires
-            //     → tracking is smooth → "works fine until scan button pressed".
-            //
-            // Fix: when velocity clearly shows a single-axis scan, suppress the
-            // cross-axis component of the canvas correction.  This mirrors the
-            // axis-dominance logic applied to phase-correlation offsets above.
-            // The same 2× velocity threshold is used for consistency.
-            bool anchorHoriz = (std::abs(smoothVelocity_.x) > std::abs(smoothVelocity_.y) * 2.0 + 10.0);
-            bool anchorVert  = (std::abs(smoothVelocity_.y) > std::abs(smoothVelocity_.x) * 2.0 + 10.0);
-            if (anchorHoriz) canvasCorrection.y = 0.0;  // horizontal scan — trust only X correction
-            if (anchorVert)  canvasCorrection.x = 0.0;  // vertical scan   — trust only Y correction
-
-            // Anti-backward-drag guard — prevents the "double tile" duplicate artifact.
-            //
-            // During a first-pass forward scan the camera is always at the LEADING
-            // EDGE of the scanned canvas.  The canvas region at the estimated position
-            // has existing tiles only on the TRAILING half (left for rightward scan),
-            // leaving the leading half empty.  This asymmetry biases the DFT peak
-            // toward a NEGATIVE X correction — the correlator "sees" the content on
-            // the left and reports that the camera is ahead of it.
-            //
-            // Applying that negative X correction pulls globalPosition_ backward.
-            // The next tile is then inserted 40–80 px BEHIND the previous one,
-            // placing a different camera frame at nearly the same canvas position.
-            // Because the camera moved only slightly between the two inserts, the
-            // visual content in both tiles is similar → visible "double" artifact.
-            //
-            // Fix: if a correction OPPOSES the current scan velocity direction AND
-            // is below 100 px (small enough to be a leading-edge artefact rather
-            // than real accumulated drift), suppress it.  Large counter-direction
-            // corrections (≥ 100 px) are allowed — they indicate real misalignment.
-       
-            
-
-            
-            globalPosition_.x += canvasCorrection.x;
-            globalPosition_.y += canvasCorrection.y;
-
-            double corrMag = std::hypot(canvasCorrection.x, canvasCorrection.y);
-            if (corrMag > 15.0) {
-                // Large absolute correction: reset phase tracking to re-sync from
-                // the corrected position and skip insertion this frame.
-                correlator_.setReference(gray);
-                lastFrame_ = gray;
-                consecutiveFailures_ = 0;
-                trackingLost_ = false;
-                int guard = (corrMag > 150.0) ? 5 : 3;
-                postRelocGuardFrames_ = std::max(postRelocGuardFrames_, guard);
-                return result;
-            }
-        }
-    }
-
-    // 9. Count down post-relocalization guard before allowing tile insertion
-    if (postRelocGuardFrames_ > 0) {
-        --postRelocGuardFrames_;
-        // Update tracking reference so phase correlation stays locked in,
-        // but do not write tiles — position may still be drifting toward ground truth.
-        correlator_.setReference(gray);
-        lastFrame_ = gray;
-        consecutiveFailures_ = 0;
-        trackingLost_ = false;
-        return result;
-    }
-
-    // WRAP in scope to allow goto without skipping variable declarations
-    {
-        cv::Point2d insertPos = globalPosition_;
-
-        // ── Stage encoder-based occupancy check (primary guard) ──────────────────
-        // If stage controller available: get position from hardware encoder,
-        // convert to grid cell, and skip if already captured.
-        // More reliable than phase-correlation drift.
-        if (stitchingEnabled_.load(std::memory_order_acquire) && stage_) {
-            // TODO: Get stage position and calibration scale
-            // StagePosition stagePos = stage_->getPosition();  // in mm
-            // double gridCellMM = ...;  // from config or calibration
-            // long cellX = std::lround(stagePos.x / gridCellMM);
-            // long cellY = std::lround(stagePos.y / gridCellMM);
-            // uint64_t stageKey = encodeSnapCell(cellX, cellY);
-            // if (snapOccupied_.count(stageKey)) {
-            //     goto update_reference;  // Skip: already captured at this position
-            // }
-        }
-
-        // Occupancy check disabled — capture everything, allow re-capture at same position
-
-        // 10. Confidence gate: require decent phase confidence before inserting a tile.
-        //     Low confidence (0.12–0.18) means position estimate is uncertain; the tile
-        //     would land at the wrong spot and create ghost/seam artifacts.
-        //     Exception: if ORB fallback was used (featurelessArea) we have no confidence
-        //     score → allow insert (ORB already verified via RANSAC inliers).
-        // Adaptive confidence gate: relaxed to accept partial cells.
-        // blurScore < 200 = sparse staining (mostly white) → accept 0.15+ confidence
-        // blurScore >= 200 = good texture → accept 0.10+ confidence
-        bool lowTexture = (result.blurScore > 0.0 && result.blurScore < 200.0);
-        double confGate = lowTexture ? 0.15 : 0.10;  // relaxed: accept lower confidence to capture partial tiles
-
-        bool goodConfidence = result.featurelessArea
-                           || (result.phaseConfidence >= confGate);
-
-        if (goodConfidence && stitchingEnabled_.load(std::memory_order_acquire)) {
-            // Insert tile — no blur check, no proximity guard, capture everything scanned
-            {
-                // Mild contrast boost — keep it very subtle to avoid inter-tile
-                // brightness mismatch that shows as visible seam patches.
+            // Only insert first frame if not too blurry
+            if (result.blurScore >= cfg.blurThreshold) {
                 cv::Mat enhanced;
                 frame.convertTo(enhanced, -1, 1.04, -5);
                 enhanced = sharpenForScan(enhanced);
-                insertTile(enhanced, insertPos, result.blurScore);
+                insertTile(enhanced, globalPosition_, result.blurScore);
                 result.captured = true;
-                // Grid-snap: anchor globalPosition_ to the snapped coordinate
-                // so the next phase-correlation starts from the exact grid cell,
-                // not from the drifted phase-correlation estimate.
-                if (cfg.enableGridSnap) {
-                    globalPosition_ = insertPos;
-                    double cellW = frame.cols * (1.0 - cfg.gridOverlap);
-                    double cellH = frame.rows * (1.0 - cfg.gridOverlap);
-                    if (cellW > 1.0 && cellH > 1.0) {
-                        long col = std::lround(insertPos.x / cellW);
-                        long row = std::lround(insertPos.y / cellH);
-                        snapOccupied_.insert(encodeSnapCell(col, row));
-                    }
+                lastGoodPosition_ = globalPosition_;
+
+                // Mark ALL grid cells covered by this frame as occupied
+                {
+                    double cw = (cfg.gridCols > 0)
+                        ? frame.cols / static_cast<double>(cfg.gridCols)
+                        : frame.cols * (1.0 - cfg.gridOverlap);
+                    double ch = (cfg.gridRows > 0)
+                        ? frame.rows / static_cast<double>(cfg.gridRows)
+                        : frame.rows * (1.0 - cfg.gridOverlap);
+                    if (cw < 1.0) cw = frame.cols;
+                    if (ch < 1.0) ch = frame.rows;
+                    double hw = frame.cols / 2.0, hh = frame.rows / 2.0;
+                    long c0 = static_cast<long>(std::ceil((globalPosition_.x - hw) / cw));
+                    long c1 = static_cast<long>(std::floor((globalPosition_.x + hw - 1e-9) / cw));
+                    long r0 = static_cast<long>(std::ceil((globalPosition_.y - hh) / ch));
+                    long r1 = static_cast<long>(std::floor((globalPosition_.y + hh - 1e-9) / ch));
+                    for (long r = r0; r <= r1; r++)
+                        for (long c = c0; c <= c1; c++)
+                            snapOccupied_.insert(encodeSnapCell(c, r));
                 }
+            } else {
+                result.tooBlurry = true;
             }
         }
+        return result;
     }
-    update_reference:
 
-    // 11. Update reference for next frame.
-    // Clear frames store the full-resolution original so coarse-to-fine can refine
-    // to sub-pixel accuracy on the next frame. Blurry frames only update the coarse
-    // DFT (needed to keep tracking locked through motion blur) but must NOT overwrite
-    // the original reference — correlating against a blurry original in the fine pass
-    // would produce a worse result than the coarse pass alone.
-    if (isBlurry) {
+    // 2. Blur check — skip blurry frames to prevent misalignment
+    // Nếu frame quá mờ: bỏ qua không chèn tile, dùng last good position thay thế
+    if (result.blurScore < cfg.blurThreshold) {
+        result.tooBlurry = true;
+        correlator_.setReference(gray);  // Update reference để track tiếp, nhưng không insert tile
+        lastFrame_ = gray;
+        stillFrameCount_ = 0;
+        // Giữ globalPosition_ không đổi (tiếp tục từ vị trí tốt lần cuối)
+        return result;
+    }
+
+    // 3. Phase correlation: compute Δx, Δy in pixels
+    cv::Point2d offset;
+    double confidence = 0.0;
+    bool phaseOk = tryPhaseCorrelation(gray, offset, confidence);
+    result.phaseConfidence = confidence;
+
+    // Movement magnitude in pixels (needed for adaptive confidence gate)
+    double movement = std::sqrt(offset.x * offset.x + offset.y * offset.y);
+    result.movement = movement;
+    lastMovement_ = movement;
+
+    // Adaptive confidence threshold:
+    // Fast movement (>50px): tolerate low confidence (0.06)
+    // Slow movement (<10px): require higher confidence (0.12)
+    // Prevents insertion on uncertain position when moving slowly
+    double confThreshold = (movement > 50.0) ? 0.06 : 0.12;
+    if (!phaseOk || confidence < confThreshold) {
+        // Tracking lost — reset reference and accumulate still frames
         correlator_.setReference(gray);
+        lastFrame_ = gray;
+        result.trackingLost = true;
+        lastMovement_ = 0.0;
+        stillFrameCount_++;
+        if (stillFrameCount_ < 5) {
+            result.matchFailed = true;
+        }
+        return result;
+    }
+
+    // Sanity check: reject unreasonably large offsets (phase wrap-around detection)
+    // If offset > 300px, likely DFT aliasing — reset reference instead
+    if (movement > 300.0) {
+        correlator_.setReference(gray);
+        lastFrame_ = gray;
+        stillFrameCount_ = 0;
+        result.tooMuchMovement = true;
+        return result;
+    }
+
+    // 3. Detect "still frame" — if shift < 0.3px for 15 consecutive frames, skip insertion
+    // Lowered threshold (1.5 → 0.3px) to allow more frequent captures during fast scanning
+    constexpr double kStillThreshold = 0.3;
+    constexpr int kStillFrameLimit = 15;
+
+    if (movement < kStillThreshold) {
+        stillFrameCount_++;
+        if (stillFrameCount_ >= kStillFrameLimit) {
+            // Stage stopped moving — skip tile insertion
+            correlator_.setReference(gray);
+            lastFrame_ = gray;
+            result.notEnoughMovement = true;
+            return result;
+        }
     } else {
-        correlator_.setReferenceWithOriginal(gray);
+        stillFrameCount_ = 0;
     }
+
+    // 4. Axis-dominance suppression — suppress minor-axis noise during single-axis scans
+    // Track accumulated velocity direction to detect scan direction robustly
+    // Update velocity EMA to track average movement direction
+    constexpr double kVelAlpha = 0.3;
+    smoothVelocity_.x = kVelAlpha * offset.x + (1.0 - kVelAlpha) * smoothVelocity_.x;
+    smoothVelocity_.y = kVelAlpha * offset.y + (1.0 - kVelAlpha) * smoothVelocity_.y;
+
+    {
+        double velX = std::abs(smoothVelocity_.x);
+        double velY = std::abs(smoothVelocity_.y);
+        double offX = std::abs(offset.x);
+        double offY = std::abs(offset.y);
+
+        // Suppress cross-axis movement when dominant axis is clear
+        // Horizontal scan: velX > 2x velY → suppress Y completely
+        if (velX > 2.0 * velY && velX > 20.0) {
+            offset.y = 0.0;
+        }
+        // Vertical scan: velY > 2x velX → suppress X completely
+        else if (velY > 2.0 * velX && velY > 20.0) {
+            offset.x = 0.0;
+        }
+        // Alternative: suppress tiny cross-axis (< 15px) regardless of direction
+        else if (offX > offY * 1.5 && offY < 15.0) {
+            offset.y = 0.0;
+        } else if (offY > offX * 1.5 && offX < 15.0) {
+            offset.x = 0.0;
+        }
+    }
+
+    // 5. Accumulate position (axis-dominance already applied above)
+    globalPosition_.x += offset.x;
+    globalPosition_.y += offset.y;
+
+    // 5. Map to grid — cell size = 1 camera frame / (gridCols × gridRows).
+    // This makes 1 frame cover exactly gridCols × gridRows cells so that
+    // tileCount reaches gridRows*gridCols (e.g. 21) after the first full capture.
+    double cellW = (cfg.gridCols > 0)
+        ? frame.cols / static_cast<double>(cfg.gridCols)
+        : frame.cols * (1.0 - cfg.gridOverlap);
+    double cellH = (cfg.gridRows > 0)
+        ? frame.rows / static_cast<double>(cfg.gridRows)
+        : frame.rows * (1.0 - cfg.gridOverlap);
+    if (cellW < 1.0) cellW = frame.cols;
+    if (cellH < 1.0) cellH = frame.rows;
+
+    // Range of grid cells whose CENTER falls within this frame
+    double halfW = frame.cols / 2.0;
+    double halfH = frame.rows / 2.0;
+    long cMin = static_cast<long>(std::ceil((globalPosition_.x - halfW) / cellW));
+    long cMax = static_cast<long>(std::floor((globalPosition_.x + halfW - 1e-9) / cellW));
+    long rMin = static_cast<long>(std::ceil((globalPosition_.y - halfH) / cellH));
+    long rMax = static_cast<long>(std::floor((globalPosition_.y + halfH - 1e-9) / cellH));
+
+    // 6. Occupancy check: skip only when ALL cells this frame covers are already captured
+    if (stitchingEnabled_.load(std::memory_order_acquire)) {
+        bool allOccupied = true;
+        for (long r = rMin; r <= rMax && allOccupied; r++)
+            for (long c = cMin; c <= cMax && allOccupied; c++)
+                if (!snapOccupied_.count(encodeSnapCell(c, r)))
+                    allOccupied = false;
+        if (allOccupied) {
+            correlator_.setReference(gray);
+            lastFrame_ = gray;
+            stillFrameCount_ = 0;
+            result.notEnoughMovement = true;
+            return result;
+        }
+    }
+
+    // 6b. Velocity gate: skip capture when moving too fast (motion blur prevention)
+    // Cell stays unoccupied so next slower pass can capture it cleanly
+    if (movement > cfg.maxCaptureSpeed) {
+        correlator_.setReference(gray);
+        lastFrame_ = gray;
+        stillFrameCount_ = 0;
+        result.notEnoughMovement = true;
+        return result;
+    }
+
+    // 7. Confidence gate: require minimum confidence
+    if (confidence < 0.10) {
+        correlator_.setReference(gray);
+        lastFrame_ = gray;
+        stillFrameCount_ = 0;
+        result.featurelessArea = true;
+        return result;
+    }
+
+    // 8. Insert tile (first time only, no re-insertion in same cell)
+    if (stitchingEnabled_.load(std::memory_order_acquire)) {
+        bool isClearFrame = (result.blurScore >= cfg.blurThreshold);
+
+        if (isClearFrame) {
+            // Clear frame: insert
+            cv::Mat enhanced;
+            frame.convertTo(enhanced, -1, 1.04, -5);
+            enhanced = sharpenForScan(enhanced);
+            insertTile(enhanced, globalPosition_, result.blurScore);
+            result.captured = true;
+            lastGoodPosition_ = globalPosition_;
+
+            // Mark ALL grid cells covered by this frame as occupied
+            for (long r = rMin; r <= rMax; r++)
+                for (long c = cMin; c <= cMax; c++)
+                    snapOccupied_.insert(encodeSnapCell(c, r));
+        } else {
+            // Blurry frame: insert anyway to maintain continuity
+            // Better to insert blurry than skip and create gaps
+            cv::Mat enhanced;
+            frame.convertTo(enhanced, -1, 1.04, -5);
+            enhanced = sharpenForScan(enhanced);
+            insertTile(enhanced, globalPosition_, result.blurScore);
+            result.captured = true;
+
+            // Mark ALL grid cells covered by this frame as occupied
+            for (long r = rMin; r <= rMax; r++)
+                for (long c = cMin; c <= cMax; c++)
+                    snapOccupied_.insert(encodeSnapCell(c, r));
+        }
+    }
+
+    // 9. Update reference for next frame
+    correlator_.setReferenceWithOriginal(gray);
     lastFrame_ = gray;
-    consecutiveFailures_ = 0;
-    trackingLost_ = false;
-
-    // 12. Keyframe storage — only when stitching; in preview mode tileCount_=0 always
-    if (cfg.enableRelocalization && stitchingEnabled_.load(std::memory_order_acquire)
-        && tileCount_ > 0 && (tileCount_ % cfg.keyframeInterval == 0)) {
-        storeKeyframe(gray, globalPosition_);
-    }
-
-    // 13. Loop closure check
-    if (cfg.enableLoopClosure && tileCount_ > 10) {
-        if (detectLoopClosure(globalPosition_)) {
-            result.loopClosed = true;
-        }
-    }
-
-    // 14. Global alignment
-    if (cfg.enableLoopClosure && cfg.globalAlignmentInterval > 0 &&
-        (tileCount_ - lastGlobalAlignTile_) >= cfg.globalAlignmentInterval) {
-        if (runGlobalAlignment()) {
-            result.globalAlignmentRan = true;
-        }
-        lastGlobalAlignTile_ = tileCount_;
-    }
+    stillFrameCount_ = 0;
 
     return result;
 }
@@ -844,19 +626,21 @@ StitcherPipeline::ProcessResult StitcherPipeline::processFrame(const cv::Mat& in
 cv::Mat StitcherPipeline::preprocessFrame(const cv::Mat& raw) {
     cv::Mat frame = raw;
 
-    // FOV crop disabled — capture full lens coverage across all grid cells
     PipelineConfig cfg;
     {
         std::lock_guard<std::mutex> lk(configMutex_);
         cfg = config_;
     }
 
-    // Flat-field correction
-    if (cfg.enableFlatField && hasFlatField_) {
+    // Skip expensive preprocessing in preview mode (when not stitching)
+    bool isStitching = stitchingEnabled_.load(std::memory_order_acquire);
+
+    // Flat-field correction — expensive on 4K, skip in preview
+    if (isStitching && cfg.enableFlatField && hasFlatField_) {
         frame = flatField_.apply(frame);
     }
 
-    // Exposure compensation
+    // Exposure compensation — fast, keep for color consistency
     if (cfg.enableExposureCompensation) {
         frame = compensateExposure(frame);
     }
@@ -871,10 +655,11 @@ cv::Mat StitcherPipeline::postProcessFrame(const cv::Mat& frame) {
         cfg = config_;
     }
 
-    // Skip if all adjustments are zero (fast path)
-    if (std::abs(cfg.brightness) < 1.0 &&
-        std::abs(cfg.contrast)   < 1.0 &&
-        std::abs(cfg.saturation) < 1.0)
+    // Skip expensive post-processing in preview mode and when adjustments are zero
+    bool isStitching = stitchingEnabled_.load(std::memory_order_acquire);
+    if (!isStitching || (std::abs(cfg.brightness) < 1.0 &&
+                         std::abs(cfg.contrast)   < 1.0 &&
+                         std::abs(cfg.saturation) < 1.0))
         return frame;
 
     cv::Mat result = frame;
@@ -1197,6 +982,41 @@ void StitcherPipeline::insertTile(const cv::Mat& frame, const cv::Point2d& posit
     event.modifiedTiles = std::move(modified);
     event.worldPosition = position;
     emit tilesInserted(event);
+}
+
+// ════════════════════════════════════════════════════════════════
+// Grid Scan: One-Shot Capture
+// ════════════════════════════════════════════════════════════════
+
+void StitcherPipeline::captureFrameAt(const cv::Point2d& worldPos, double /*cellW*/, double /*cellH*/) {
+    if (!camera_) return;
+
+    // Use getCurrentFrame() (thread-safe cached read) to avoid racing with
+    // captureLoop which continuously calls grabFrame() in a separate thread.
+    cv::Mat raw = camera_->getCurrentFrame();
+    if (raw.empty()) return;
+
+    // Full preprocessing pipeline: flat-field, FOV crop, sharpening, post-process
+    cv::Mat processed = preprocessFrame(raw);
+    if (processed.empty()) return;
+
+    // Compute blur score for quality tracking in TilePyramid
+    cv::Mat gray;
+    cv::cvtColor(processed, gray, cv::COLOR_BGR2GRAY);
+    double blurScore = computeBlurScore(gray);
+
+    // Insert at the exact world position — no phase correlation needed
+    insertTile(processed, worldPos, blurScore);
+
+    // Emit status immediately so the UI tile count updates without waiting
+    // for the next periodic statusUpdated emission from stitcherLoop (~10 Hz).
+    PipelineStatus snap;
+    {
+        std::lock_guard<std::mutex> lk(statusMutex_);
+        snap = lastStatus_;
+        snap.tileCount = tileCount_;
+    }
+    emit statusUpdated(snap);
 }
 
 // ════════════════════════════════════════════════════════════════

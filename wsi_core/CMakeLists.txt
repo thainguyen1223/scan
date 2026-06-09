@@ -4,11 +4,13 @@ project(wsi_core LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Fetch nlohmann/json for JSON parsing (LandingMed format support)
+# nlohmann/json for JSON parsing (LandingMed format support)
+# Vendored locally under libs/nlohmann_json — avoids depending on GitHub being
+# reachable at configure time (FetchContent's URL download was unreliable).
 include(FetchContent)
 FetchContent_Declare(
     json
-    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../libs/nlohmann_json
 )
 FetchContent_MakeAvailable(json)
 

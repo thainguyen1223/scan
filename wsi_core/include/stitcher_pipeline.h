@@ -35,10 +35,15 @@ struct PipelineConfig {
                                         // Above ~499px phase correlation wraps around and returns a
                                         // plausible-looking but WRONG offset → tile inserted at wrong
                                         // position. 400px leaves a safe 20% margin.
+    double maxCaptureSpeed = 15.0;      // Max movement px/frame to allow tile capture.
+                                        // Frames moving faster than this are tracked but not captured
+                                        // to prevent motion-blur tiles during fast scanning.
+                                        // Allows re-capture at slower speed later.
 
     // Phase correlator — full-frame downsample to processing window
-    int phaseProcessingWidth = 768;          // Raised from 512: larger DFT → better sub-pixel accuracy
-    int phaseProcessingHeight = 768;         // (1.5x more pixels → ~22% less position estimation error)
+    // For 4K: reduce to 512 for speed, still accurate (was 768)
+    int phaseProcessingWidth = 512;
+    int phaseProcessingHeight = 512;
     double phaseConfidenceThreshold = 0.15;  // Raised: with CLAHE preprocessing, good correlations
                                              // reliably reach 0.20+; 0.15 cuts more false peaks
 
@@ -73,8 +78,10 @@ struct PipelineConfig {
     // Flat-field calibration (external - caller supplies FlatFieldCalibration)
     bool enableFlatField = false;
 
-    // Capture thread timing
-    int captureIntervalMs = 16;         // ~60fps cap — avoids capturing mid-move blur frames
+    // Capture thread timing (in milliseconds)
+    // For 34fps camera: set to 0 (no throttle) or 29ms
+    // For 4K: set to 0 to avoid artificial frame drops
+    int captureIntervalMs = 0;          // 0 = no throttle, match camera fps (29ms for 34fps)
 
     // Scan sharpening (unsharp mask applied to tiles before insertion)
     bool enableScanSharpening = true;   // Dramatically improves tile crispness
@@ -83,6 +90,13 @@ struct PipelineConfig {
     double brightness = 0.0;            // -100 to +100 (0 = no change)
     double contrast   = 0.0;            // -100 to +100 (0 = no change)
     double saturation = 0.0;            // -100 to +100 (0 = no change)
+
+    // ── Grid counting ───────────────────────────────────────────
+    // Divide one camera frame into this many cells for occupancy counting.
+    // tileCount in PipelineStatus = unique cells covered (capped at gridRows*gridCols).
+    // Set from the Rows/Cols spinboxes in the acquisition panel.
+    int gridRows = 3;
+    int gridCols = 7;
 
     // ── Grid-snap scan mode ─────────────────────────────────────
     // When enabled, each captured frame is snapped to the nearest
@@ -95,7 +109,7 @@ struct PipelineConfig {
     // Grid col  = round(globalX / cellW)
     // Grid row  = round(globalY / cellH)
     // Insert at (col × cellW, row × cellH)
-    bool   enableGridSnap = false;  // Disabled — use raw X,Y coordinates from phase correlation
+    bool   enableGridSnap = false;  // Disabled — grid rounding causes misalignment, use phase correlation + canvas anchor instead
     double gridOverlap    = 0.50;  // Overlap fraction between adjacent cells (50% - full grid cell coverage)
 
     // Axis remapping — use when camera is physically mounted rotated 90°.
@@ -197,6 +211,17 @@ public:
     // ── Stage controller integration (optional) ──────────────────
     void setStage(StageInterface* stage) { stage_ = stage; }
 
+    // Reset only the tile count to 0 (pyramid tiles are preserved).
+    // Call before starting a new grid scan so the display shows the count
+    // for this scan only, not accumulated from previous scans.
+    void resetTileCount() { tileCount_ = 0; }
+
+    // ── Grid scan: one-shot capture at an exact world position ───
+    // Grabs the current camera frame, preprocesses it, and inserts it
+    // at worldPos without phase correlation. Called by auto grid scan
+    // after the stage has settled at a grid cell position.
+    void captureFrameAt(const cv::Point2d& worldPos, double cellW, double cellH);
+
 signals:
     // Emitted when tiles have been inserted into the pyramid.
     // coords are tile coordinates that changed (for texture cache invalidation).
@@ -278,7 +303,7 @@ private:
     CameraAcquisition* camera_ = nullptr;           // Owned externally
     StageInterface* stage_ = nullptr;               // Owned externally (optional)
 
-    FrameRingBuffer<4> ringBuffer_;
+    FrameRingBuffer<16> ringBuffer_;  // Increased for 4K processing — prevents buffer exhaustion
     PhaseCorrelator correlator_;
     TileBlender blender_;
 
@@ -297,6 +322,13 @@ private:
     cv::Point2d globalPosition_{0, 0};
     int tileCount_ = 0;
     bool hasFirstFrame_ = false;
+
+    // Movement tracking for still-frame detection
+    double lastMovement_ = 0.0;                     // Last frame's movement magnitude (pixels)
+    int stillFrameCount_ = 0;                       // Consecutive frames with movement < 1.5px
+
+    // Blur handling
+    cv::Point2d lastGoodPosition_{0, 0};            // Position of last clear (non-blurry) frame
 
     // FOV cropping cache
     cv::Rect fovROI_;
@@ -345,6 +377,15 @@ private:
     // bounding box), so the fraction often falls below the 0.5 threshold even
     // when a cell has already been inserted, causing duplicate writes.
     std::unordered_set<uint64_t> snapOccupied_;
+
+    // Blur-skipped cells: track grid cells that were skipped due to blur.
+    // When revisiting with clear frame, insert it to fill the gap.
+    std::unordered_set<uint64_t> blurSkipped_;
+
+    // Cell blur scores: track blur score of inserted tiles.
+    // When revisiting with higher blur score, replace with clearer image.
+    std::unordered_map<uint64_t, double> cellBlurScores_;
+
     static uint64_t encodeSnapCell(long col, long row) {
         return (static_cast<uint64_t>(static_cast<uint32_t>(col)) << 32)
              | static_cast<uint64_t>(static_cast<uint32_t>(row));

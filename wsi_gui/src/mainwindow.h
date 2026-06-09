@@ -12,6 +12,7 @@
 #include <QStackedWidget>
 #include <QMenu>
 #include <memory>
+#include <atomic>
 #include <scan_controller.h>
 #include <auto_stage.h>
 #include <stage_config.h>
@@ -20,6 +21,7 @@
 #include <stitcher_pipeline.h>
 #include <opencv2/opencv.hpp>
 #include <QtConcurrent>
+#include "acquisitionpanel.h"
 
 
 class CameraPreview;
